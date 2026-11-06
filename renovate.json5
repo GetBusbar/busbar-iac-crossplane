@@ -5,7 +5,6 @@
   "prConcurrentLimit": 5,
   // The branches renovate should target
   "baseBranches": ["main"],
-  "ignorePaths": ["design/**"],
   "postUpdateOptions": ["gomodTidy"],
   // By default renovate will auto detect whether semantic commits have been used
   // in the recent history and comply with that, we explicitly disable it
@@ -14,61 +13,15 @@
   "labels": ["automated"],
   "customManagers": [
     {
-      // We want a PR to bump Go versions used through env variables in any Github
-      // Actions, taking it from the official Github repository.
-      "customType": "regex",
-      "description": "Bump Go version in workflows",
-      "fileMatch": ["^\\.github\\/workflows\\/[^/]+\\.ya?ml$"],
-      "matchStrings": [
-        "GO_VERSION: '(?<currentValue>.*?)'\\n"
-      ],
-      "datasourceTemplate": "golang-version",
-      "depNameTemplate": "golang"
-    },
-    {
-      // We want a PR to bump golangci-lint versions used through env variables in
-      // any Github Actions, taking it from the official Github repository tags.
-      "customType": "regex",
-      "description": "Bump golangci-lint version in workflows",
-      "fileMatch": ["^\\.github\\/workflows\\/[^/]+\\.ya?ml$"],
-      "matchStrings": [
-        "GOLANGCI_VERSION: '(?<currentValue>.*?)'\\n"
-      ],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "golangci/golangci-lint"
-    },
-    {
-      // We want a PR to bump docker buildx versions used through env variables in
-      // any Github Actions, taking it from the official Github repository releases.
-      "customType": "regex",
-      "description": "Bump Docker Buildx version in workflows",
-      "fileMatch": ["^\\.github\\/workflows\\/[^/]+\\.ya?ml$"],
-      "matchStrings": [
-        "DOCKER_BUILDX_VERSION: '(?<currentValue>.*?)'\\n"
-      ],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "docker/buildx"
-    },
-    {
       // We want a PR to bump golangci-lint versions used through make variables in
       // the Makefile, taking it from the official Github repository releases.
       "customType": "regex",
       "description": "Bump golangci-lint version in the Makefile",
-      "fileMatch": ["^Makefile$", "^\\.github\\/workflows\\/[^/]+\\.ya?ml$"],
+      "fileMatch": ["^Makefile$"],
       "matchStrings": ["GOLANGCILINT_VERSION \\??= (?<currentValue>.*?)\\n"],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "golangci/golangci-lint",
       "extractVersionTemplate": "^(?<version>.*)$"
-    },
-    {
-      // We want a PR to bump up CLI versions used through make variables in
-      // the Makefile, taking it from the official Github repository releases.
-      "customType": "regex",
-      "description": "Bump up CLI version in the Makefile",
-      "fileMatch": ["^Makefile$"],
-      "matchStrings": ["UP_VERSION \\??= (?<currentValue>.*?)\\n"],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "upbound/up"
     },
     {
       // We want a PR to bump uptest versions used through make variables in
@@ -107,7 +60,7 @@
       "customType": "regex",
       "description": "Bump Crossplane CLI version in the Makefile",
       "fileMatch": ["^Makefile$"],
-      "matchStrings": ["CROSSPLANE_CLI_VERSION ??= (?<currentValue>.*?)\\n"],
+      "matchStrings": ["CROSSPLANE_CLI_VERSION \\??= (?<currentValue>.*?)\\n"],
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "crossplane/crossplane"
     }
@@ -158,28 +111,16 @@
       "groupName": "all non-major go dependencies"
     },
     {
-      // We want a single PR for all minor and patch bumps of Github Actions
-      "matchDepTypes": ["action"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "all non-major github action",
-      "pinDigests": true
-    },
-    {
-      // We want a single PR for bumping Crossplane and Crossplane CLI versions in CI
+      // We want a single PR for bumping Crossplane and Crossplane CLI versions
       "matchDepNames": ["crossplane/crossplane"],
-      "groupName": "crossplane versions in CI",
-      "groupSlug": "crossplane-in-ci"
+      "groupName": "crossplane versions",
+      "groupSlug": "crossplane"
     },
     {
       // We want a single PR for bumping golangci-lint versions
       "matchDepNames": ["golangci/golangci-lint"],
-      "groupName": "golangci-lint versions in CI",
-      "groupSlug": "golangci-lint-in-ci"
-    },
-    {
-      // We want dedicated PRs for each major bump to Github Actions
-      "matchDepTypes": ["action"],
-      "pinDigests": true
+      "groupName": "golangci-lint versions",
+      "groupSlug": "golangci-lint"
     }
   ]
 }

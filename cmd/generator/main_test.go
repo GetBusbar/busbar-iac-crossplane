@@ -1,0 +1,93 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The committed generated sources must be exactly what fixSecretInit produces,
+// so that `make generate` and the checked-in tree agree.
+func TestCommittedSourcesHaveSecretInitFixes(t *testing.T) {
+	for _, scope := range []string{"cluster", "namespaced"} {
+		for _, r := range secretInitReplacements(scope) {
+			path := filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), r.old) && !strings.Contains(r.new, r.old) {
+				t.Errorf("%s still holds unfixed generator output:\n%s", path, r.old)
+			}
+			if n := strings.Count(string(data), r.new); n != r.count {
+				t.Errorf("%s holds %d fixed fragments; want %d:\n%s", path, n, r.count, r.new)
+			}
+		}
+	}
+}
+
+func TestFixSecretInitRejectsChangedGeneratorOutput(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "apis", "cluster", "busbar", "v1alpha1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	original := "package v1alpha1\n"
+	if err := os.WriteFile(filepath.Join(dir, "zz_config_types.go"), []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := fixSecretInit(root)
+	if err == nil || !strings.Contains(err.Error(), "secret init generator contract changed") {
+		t.Fatalf("fixSecretInit() error = %v; want contract error", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "zz_config_types.go")); string(data) != original {
+		t.Fatal("unmatched generator output was rewritten")
+	}
+}
+
+// Reversing the committed rewrites yields the raw generator output; fixing that
+// again must reproduce the committed sources byte for byte.
+func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
+	root := t.TempDir()
+	want := map[string]string{}
+	for _, scope := range []string{"cluster", "namespaced"} {
+		dir := filepath.Join(root, "apis", scope, "busbar", "v1alpha1")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw := map[string]string{}
+		for _, r := range secretInitReplacements(scope) {
+			if _, ok := raw[r.file]; !ok {
+				data, err := os.ReadFile(filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[filepath.Join(dir, r.file)] = string(data)
+				raw[r.file] = string(data)
+			}
+		}
+		replacements := secretInitReplacements(scope)
+		for i := len(replacements) - 1; i >= 0; i-- {
+			r := replacements[i]
+			raw[r.file] = strings.ReplaceAll(raw[r.file], r.new, r.old)
+		}
+		for file, data := range raw {
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := fixSecretInit(root); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range want {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != data {
+			t.Errorf("%s differs from the committed source after fixSecretInit", path)
+		}
+	}
+}

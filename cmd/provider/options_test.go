@@ -17,3 +17,33 @@ func TestMetricInterval(t *testing.T) {
 		}
 	}
 }
+
+func TestMaxReconcileRate(t *testing.T) {
+	for _, rate := range []int{0, -1} {
+		if err := validateMaxReconcileRate(rate); err == nil {
+			t.Fatalf("accepted max-reconcile-rate %d, which never grants a reconcile token", rate)
+		}
+	}
+	for _, rate := range []int{1, 10} {
+		if err := validateMaxReconcileRate(rate); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCrossplaneCertsDir(t *testing.T) {
+	for _, tc := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{env: map[string]string{}, want: "/tls/server"},
+		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook"}, want: "/webhook"},
+		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook", tlsServerCertDirEnvVar: "/server"}, want: "/server"},
+		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook", tlsServerCertDirEnvVar: "/server", certsDirEnvVar: "/certs"}, want: "/certs"},
+		{env: map[string]string{certsDirEnvVar: "", tlsServerCertDirEnvVar: "/server"}, want: "/server"},
+	} {
+		if got := crossplaneCertsDir("/tls/server", func(name string) string { return tc.env[name] }); got != tc.want {
+			t.Fatalf("crossplaneCertsDir(%v) = %q; want %q", tc.env, got, tc.want)
+		}
+	}
+}

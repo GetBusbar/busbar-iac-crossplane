@@ -19,8 +19,6 @@ export TERRAFORM_PROVIDER_REPO ?= https://github.com/GetBusbar/terraform-provide
 export TERRAFORM_PROVIDER_REF ?= 2bf37cc3e31256a8028c5ae94aca13abc0dce37f
 export TERRAFORM_PROVIDER_GO_VERSION ?= 1.27.3
 export TERRAFORM_PROVIDER_VERSION ?= 0.1.0
-export TERRAFORM_PROVIDER_DOWNLOAD_NAME ?= terraform-provider-busbar
-export TERRAFORM_PROVIDER_DOWNLOAD_URL_PREFIX ?= https://github.com/GetBusbar/terraform-provider-busbar/releases/download/v$(TERRAFORM_PROVIDER_VERSION)
 export TERRAFORM_NATIVE_PROVIDER_BINARY ?= terraform-provider-busbar_v$(TERRAFORM_PROVIDER_VERSION)
 export TERRAFORM_DOCS_PATH ?= docs/resources
 
@@ -62,7 +60,6 @@ GO_SUBDIRS += cmd internal apis
 
 KIND_VERSION = v0.31.0
 UPTEST_VERSION = v2.2.0
-CRDDIFF_VERSION = v0.12.1
 CROSSPLANE_CLI_VERSION = v2.2.1
 # for e2e testing
 CROSSPLANE_VERSION = 2.2.1
@@ -71,17 +68,17 @@ CROSSPLANE_VERSION = 2.2.1
 # ====================================================================================
 # Setup Images
 
-REGISTRY_ORGS ?= ghcr.io/crossplane-contrib
+REGISTRY_ORGS ?= ghcr.io/getbusbar
 IMAGES = $(PROJECT_NAME)
 -include build/makelib/imagelight.mk
 
 # ====================================================================================
 # Setup XPKG
 
-XPKG_REG_ORGS ?= ghcr.io/crossplane-contrib
+XPKG_REG_ORGS ?= ghcr.io/getbusbar
 # NOTE(hasheddan): skip promoting on xpkg.crossplane.io as channel tags are
 # inferred.
-XPKG_REG_ORGS_NO_PROMOTE ?= ghcr.io/crossplane-contrib
+XPKG_REG_ORGS_NO_PROMOTE ?= ghcr.io/getbusbar
 XPKGS = $(PROJECT_NAME)
 -include build/makelib/xpkg.mk
 
@@ -118,11 +115,12 @@ TERRAFORM_PROVIDER_DEV_CONFIG := $(TERRAFORM_WORKDIR)/dev.tfrc
 
 check-terraform-version:
 ifneq ($(TERRAFORM_VERSION_VALID),1)
-	$(error invalid TERRAFORM_VERSION $(TERRAFORM_VERSION), must be less than 1.6.0 since that version introduced a not permitted BSL license))
+	$(error invalid TERRAFORM_VERSION $(TERRAFORM_VERSION), must be less than 1.6.0 since that version introduced a not permitted BSL license)
 endif
 
 $(TERRAFORM): check-terraform-version
 	@$(INFO) installing terraform $(HOSTOS)-$(HOSTARCH)
+	@rm -rf $(TOOLS_HOST_DIR)/tmp-terraform
 	@mkdir -p $(TOOLS_HOST_DIR)/tmp-terraform
 	@curl -fsSL https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_$(SAFEHOST_PLATFORM).zip -o $(TOOLS_HOST_DIR)/tmp-terraform/terraform.zip
 	@unzip $(TOOLS_HOST_DIR)/tmp-terraform/terraform.zip -d $(TOOLS_HOST_DIR)/tmp-terraform
@@ -138,11 +136,13 @@ $(TERRAFORM_PROVIDER_SCHEMA): $(TERRAFORM) terraform-provider.source
 	@mkdir -p $(TERRAFORM_WORKDIR)
 	@printf '%s\n' '{"terraform":{"required_providers":{"busbar":{"source":"$(TERRAFORM_PROVIDER_SOURCE)","version":"$(TERRAFORM_PROVIDER_VERSION)"}},"required_version":"$(TERRAFORM_VERSION)"}}' > $(TERRAFORM_WORKDIR)/main.tf.json
 	@printf '%s\n' 'provider_installation {' '  dev_overrides {' '    "$(TERRAFORM_PROVIDER_SOURCE)" = "$(dir $(TERRAFORM_PROVIDER_LOCAL_BINARY))"' '  }' '  direct {}' '}' > $(TERRAFORM_PROVIDER_DEV_CONFIG)
-	@TF_CLI_CONFIG_FILE="$(TERRAFORM_PROVIDER_DEV_CONFIG)" $(TERRAFORM) -chdir=$(TERRAFORM_WORKDIR) providers schema -json > $(TERRAFORM_PROVIDER_SCHEMA).tmp 2> $(TERRAFORM_WORKDIR)/terraform-logs.txt && mv $(TERRAFORM_PROVIDER_SCHEMA).tmp $(TERRAFORM_PROVIDER_SCHEMA)
+	@TF_CLI_CONFIG_FILE="$(TERRAFORM_PROVIDER_DEV_CONFIG)" $(TERRAFORM) -chdir=$(TERRAFORM_WORKDIR) providers schema -json > $(TERRAFORM_PROVIDER_SCHEMA).tmp 2> $(TERRAFORM_WORKDIR)/terraform-logs.txt \
+		|| { cat $(TERRAFORM_WORKDIR)/terraform-logs.txt >&2; rm -f $(TERRAFORM_PROVIDER_SCHEMA).tmp; $(FAIL); }
+	@mv $(TERRAFORM_PROVIDER_SCHEMA).tmp $(TERRAFORM_PROVIDER_SCHEMA)
 	@$(OK) generating provider schema from $(TERRAFORM_PROVIDER_REF)
 
 pull-docs: terraform-provider.source
-	@test -d "$(TERRAFORM_PROVIDER_WORKDIR)/$(TERRAFORM_DOCS_PATH)"
+	@test -d "$(TERRAFORM_PROVIDER_WORKDIR)/$(TERRAFORM_DOCS_PATH)" || { echo "missing provider docs at $(TERRAFORM_PROVIDER_WORKDIR)/$(TERRAFORM_DOCS_PATH)" >&2; exit 1; }
 
 generate.init: $(TERRAFORM_PROVIDER_SCHEMA) pull-docs
 
@@ -150,37 +150,19 @@ generate.init: $(TERRAFORM_PROVIDER_SCHEMA) pull-docs
 # ====================================================================================
 # Targets
 
-# NOTE: the build submodule currently overrides XDG_CACHE_HOME in order to
-# force the Helm 3 to use the .work/helm directory. This causes Go on Linux
-# machines to use that directory as the build cache as well. We should adjust
-# this behavior in the build submodule because it is also causing Linux users
-# to duplicate their build cache, but for now we just make it easier to identify
-# its location in CI so that we cache between builds.
-go.cachedir:
-	@go env GOCACHE
-
-go.mod.cachedir:
-	@go env GOMODCACHE
-
-# Generate a coverage report for cobertura applying exclusions on
-# - generated file
-cobertura:
-	@cat $(GO_TEST_OUTPUT)/coverage.txt | \
-		grep -v zz_ | \
-		$(GOCOVER_COBERTURA) > $(GO_TEST_OUTPUT)/cobertura-coverage.xml
-
 # Update the submodules, such as the common build scripts.
 submodules:
 	@git submodule sync
 	@git submodule update --init --recursive
 
-# This is for running out-of-cluster locally, and is for convenience. Running
+# This is for running out-of-cluster locally, and is for convenience. Webhooks
+# are disabled because no serving certificates exist outside the cluster. Running
 # this make target will print out the command which was used. For more control,
 # try running the binary directly with different arguments.
 run: go.build
 	@$(INFO) Running Crossplane locally out-of-cluster . . .
 	@# To see other arguments that can be provided, run the command with --help instead
-	$(GO_OUT_DIR)/provider --debug
+	$(GO_OUT_DIR)/provider --debug --certs-dir=
 
 # ====================================================================================
 # End to End Testing
@@ -192,15 +174,10 @@ CROSSPLANE_NAMESPACE = crossplane-system
 # - UPTEST_EXAMPLE_LIST, a comma-separated list of examples to test
 #   To ensure the proper functioning of the end-to-end test resource pre-deletion hook, it is crucial to arrange your resources appropriately.
 #   You can check the basic implementation here: https://github.com/crossplane/uptest/blob/main/internal/templates/03-delete.yaml.tmpl.
-# - UPTEST_CLOUD_CREDENTIALS (optional), multiple sets of AWS IAM User credentials specified as key=value pairs.
-#   The support keys are currently `DEFAULT` and `PEER`. So, an example for the value of this env. variable is:
-#   DEFAULT='[default]
-#   aws_access_key_id = REDACTED
-#   aws_secret_access_key = REDACTED'
-#   PEER='[default]
-#   aws_access_key_id = REDACTED
-#   aws_secret_access_key = REDACTED'
-#   The associated `ProviderConfig`s will be named as `default` and `peer`.
+# - UPTEST_CLOUD_CREDENTIALS, the busbar credentials JSON (see README, e.g.
+#   {"endpoint":"https://busbar-admin.internal:8081","token":"..."}). cluster/test/setup.sh
+#   stores it in the provider-secret Secret used by the `default` ProviderConfig and
+#   ClusterProviderConfig.
 # - UPTEST_DATASOURCE_PATH (optional), please see https://github.com/crossplane/uptest#injecting-dynamic-values-and-datasource
 uptest: $(UPTEST) $(KUBECTL) $(CHAINSAW) $(CROSSPLANE_CLI)
 	@$(INFO) running automated tests
@@ -215,43 +192,13 @@ local-deploy: build controlplane.up local.xpkg.deploy.provider.$(PROJECT_NAME)
 
 e2e: local-deploy uptest
 
-crddiff: $(UPTEST)
-	@$(INFO) Checking breaking CRD schema changes
-	@base_revision=$$(git rev-parse --verify "$${GITHUB_BASE_REF}^{commit}") || exit $$?; \
-	status=0; \
-	for crd in $${MODIFIED_CRD_LIST}; do \
-		if ! git cat-file -e "$${base_revision}:$${crd}" 2>/dev/null; then \
-			echo "CRD $${crd} does not exist in the base revision. Skipping..."; \
-			continue; \
-		fi; \
-		echo "Checking $${crd} for breaking API changes..."; \
-		if ! changes_detected=$$(go run github.com/crossplane/uptest/cmd/crddiff@$(CRDDIFF_VERSION) revision --enable-upjet-extensions <(git cat-file -p "$${base_revision}:$${crd}") "$${crd}" 2>&1); then \
-			echo "CRD comparison failed or detected a breaking change:"; \
-			echo "$${changes_detected}"; \
-			status=1; \
-		fi; \
-	done; \
-	exit $$status
-	@$(OK) Checking breaking CRD schema changes
-
-schema-version-diff:
-	@$(INFO) Checking for native state schema version changes
-	@export PREV_PROVIDER_VERSION=$$(git cat-file -p "${GITHUB_BASE_REF}:Makefile" | sed -nr 's/^export[[:space:]]*TERRAFORM_PROVIDER_VERSION[[:space:]]*:=[[:space:]]*(.+)/\1/p'); \
-	echo Detected previous Terraform provider version: $${PREV_PROVIDER_VERSION}; \
-	echo Current Terraform provider version: $${TERRAFORM_PROVIDER_VERSION}; \
-	mkdir -p $(WORK_DIR); \
-	git cat-file -p "$${GITHUB_BASE_REF}:config/schema.json" > "$(WORK_DIR)/schema.json.$${PREV_PROVIDER_VERSION}"; \
-	./scripts/version_diff.py config/generated.lst "$(WORK_DIR)/schema.json.$${PREV_PROVIDER_VERSION}" config/schema.json
-	@$(OK) Checking for native state schema version changes
-
-.PHONY: cobertura submodules fallthrough run crds.clean
+.PHONY: submodules fallthrough run
 
 # ====================================================================================
 # Special Targets
 
 define CROSSPLANE_MAKE_HELP
 Crossplane Targets:
-    cobertura             Generate a coverage report for cobertura applying exclusions on generated files.
     submodules            Update the submodules, such as the common build scripts.
     run                   Run crossplane locally, out-of-cluster. Useful for development.
 
@@ -266,7 +213,3 @@ crossplane.help:
 help-special: crossplane.help
 
 .PHONY: crossplane.help help-special
-
-# TODO(negz): Update CI to use these targets.
-vendor: modules.download
-vendor.check: modules.check

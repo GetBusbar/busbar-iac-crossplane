@@ -10,19 +10,34 @@ export GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0
 source_dir=${1:?source checkout directory required}
 binary_path=${2:?output binary path required}
 
-test "${#TERRAFORM_PROVIDER_REF}" = 40
-case "${TERRAFORM_PROVIDER_REF}" in *[!0-9a-f]*) exit 1 ;; esac
+case "${TERRAFORM_PROVIDER_REF}" in
+    *[!0-9a-f]*) echo "TERRAFORM_PROVIDER_REF must be a full lowercase commit SHA" >&2; exit 1 ;;
+esac
+if test "${#TERRAFORM_PROVIDER_REF}" != 40; then
+    echo "TERRAFORM_PROVIDER_REF must be a full 40-character commit SHA" >&2
+    exit 1
+fi
 case "${source_dir}" in /*) ;; *) echo "source directory must be absolute" >&2; exit 1 ;; esac
 case "${binary_path}" in /*) ;; *) echo "binary path must be absolute" >&2; exit 1 ;; esac
-test "$(go env GOVERSION)" = "go${TERRAFORM_PROVIDER_GO_VERSION}"
+go_version=$(go env GOVERSION)
+if test "${go_version}" != "go${TERRAFORM_PROVIDER_GO_VERSION}"; then
+    echo "Go ${TERRAFORM_PROVIDER_GO_VERSION} is required, found ${go_version}" >&2
+    exit 1
+fi
 
 mkdir -p "${source_dir}"
 if ! test -d "${source_dir}/.git"; then
     git -C "${source_dir}" init
     git -C "${source_dir}" remote add origin "${TERRAFORM_PROVIDER_REPO}"
 fi
-test "$(git -C "${source_dir}" remote get-url origin)" = "${TERRAFORM_PROVIDER_REPO}"
-test -z "$(git -C "${source_dir}" status --porcelain --untracked-files=normal)"
+if test "$(git -C "${source_dir}" remote get-url origin)" != "${TERRAFORM_PROVIDER_REPO}"; then
+    echo "${source_dir} is not a checkout of ${TERRAFORM_PROVIDER_REPO}" >&2
+    exit 1
+fi
+if test -n "$(git -C "${source_dir}" status --porcelain --untracked-files=normal)"; then
+    echo "${source_dir} has local changes; remove it to rebuild from ${TERRAFORM_PROVIDER_REF}" >&2
+    exit 1
+fi
 if test "$(git -C "${source_dir}" config --get core.sparseCheckout || true)" = true; then
     git -C "${source_dir}" sparse-checkout disable
 fi
@@ -30,7 +45,10 @@ if ! git -C "${source_dir}" cat-file -e "${TERRAFORM_PROVIDER_REF}^{commit}" 2>/
     git -C "${source_dir}" fetch --depth=1 origin "${TERRAFORM_PROVIDER_REF}"
 fi
 git -C "${source_dir}" checkout --detach "${TERRAFORM_PROVIDER_REF}"
-test "$(git -C "${source_dir}" rev-parse HEAD)" = "${TERRAFORM_PROVIDER_REF}"
+if test "$(git -C "${source_dir}" rev-parse HEAD)" != "${TERRAFORM_PROVIDER_REF}"; then
+    echo "${source_dir} is not at ${TERRAFORM_PROVIDER_REF}" >&2
+    exit 1
+fi
 mkdir -p "$(dirname "${binary_path}")"
 GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 \
     go -C "${source_dir}" build -mod=readonly -trimpath \

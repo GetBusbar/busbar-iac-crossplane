@@ -11,7 +11,7 @@ spec:
     categories:
     - crossplane
     - provider
-    - template
+    - busbar
     kind: ProviderConfigUsage
     listKind: ProviderConfigUsageList
     plural: providerconfigusages

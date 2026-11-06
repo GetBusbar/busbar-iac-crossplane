@@ -7,10 +7,9 @@ spec:
     name: team-alpha
     allowedPools:
       - default
-    maxBudgetCents: 500000
-    budgetPeriod: monthly
-    rpmLimit: 600
-    tpmLimit: 200000
     issueAwsCredential: false
+  writeConnectionSecretToRef:
+    name: team-alpha-key
+    namespace: crossplane-system
   providerConfigRef:
     name: default

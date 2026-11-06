@@ -13,6 +13,19 @@ COPY --chmod=0755 build_terraform_provider.sh /usr/local/bin/build_terraform_pro
 RUN GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
     /usr/local/bin/build_terraform_provider.sh /src /out/terraform-provider-busbar
 
+# Unpack Terraform in its own stage so the release archive never lands in a
+# layer of the runtime image.
+FROM --platform=$BUILDPLATFORM alpine:3.23.4 AS terraform-download
+
+ARG TERRAFORM_VERSION
+ARG TARGETOS
+ARG TARGETARCH
+
+ADD https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_${TARGETOS}_${TARGETARCH}.zip /tmp/terraform.zip
+RUN mkdir -p /out \
+  && unzip /tmp/terraform.zip terraform -d /out \
+  && chmod 0755 /out/terraform
+
 FROM alpine:3.23.4
 RUN apk --no-cache add ca-certificates bash
 
@@ -30,9 +43,7 @@ ARG TERRAFORM_VERSION
 ARG TERRAFORM_PROVIDER_SOURCE
 ARG TERRAFORM_PROVIDER_REF
 ARG TERRAFORM_PROVIDER_VERSION
-ARG TERRAFORM_PROVIDER_DOWNLOAD_NAME
 ARG TERRAFORM_NATIVE_PROVIDER_BINARY
-ARG TERRAFORM_PROVIDER_DOWNLOAD_URL_PREFIX
 
 ## End of - Provider-dependent configuration
 
@@ -42,16 +53,13 @@ ENV PLUGIN_DIR=/terraform/provider-mirror/registry.terraform.io/${TERRAFORM_PROV
 ENV TF_CLI_CONFIG_FILE=/terraform/.terraformrc
 ENV TF_FORK=0
 
-RUN mkdir -p ${PLUGIN_DIR}
+# Create the tree owned by the runtime user first, so the files copied below
+# are written once with their final owner instead of again by a later chown.
+RUN mkdir -p ${PLUGIN_DIR} && chown -R ${USER_ID}:${USER_ID} /terraform
 
-ADD https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_${TARGETOS}_${TARGETARCH}.zip /tmp
-COPY --from=terraform-provider-build --chmod=0755 /out/terraform-provider-busbar ${PLUGIN_DIR}/${TERRAFORM_NATIVE_PROVIDER_BINARY}
-ADD terraformrc.hcl ${TF_CLI_CONFIG_FILE}
-
-RUN unzip /tmp/terraform_${TERRAFORM_VERSION}_${TARGETOS}_${TARGETARCH}.zip -d /usr/local/bin \
-  && chmod +x /usr/local/bin/terraform \
-  && rm /tmp/terraform_${TERRAFORM_VERSION}_${TARGETOS}_${TARGETARCH}.zip \
-  && chown -R ${USER_ID}:${USER_ID} /terraform
+COPY --from=terraform-download /out/terraform /usr/local/bin/terraform
+COPY --from=terraform-provider-build --chown=${USER_ID}:${USER_ID} --chmod=0755 /out/terraform-provider-busbar ${PLUGIN_DIR}/${TERRAFORM_NATIVE_PROVIDER_BINARY}
+COPY --chown=${USER_ID}:${USER_ID} terraformrc.hcl ${TF_CLI_CONFIG_FILE}
 # End of - Setup Terraform environment
 
 # Provider controller needs these environment variable at runtime
