@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"unicode"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -22,15 +24,17 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					t.Fatal(err)
 				}
 				type example struct {
-					Kind     string `json:"kind"`
-					Metadata struct {
+					APIVersion string `json:"apiVersion"`
+					Kind       string `json:"kind"`
+					Metadata   struct {
 						Name      string `json:"name"`
 						Namespace string `json:"namespace"`
 					} `json:"metadata"`
 					StringData map[string]string `json:"stringData"`
 					Spec       struct {
-						ForProvider       map[string]any `json:"forProvider"`
-						ProviderConfigRef struct {
+						ForProvider                map[string]any `json:"forProvider"`
+						WriteConnectionSecretToRef map[string]any `json:"writeConnectionSecretToRef"`
+						ProviderConfigRef          struct {
 							Kind string `json:"kind"`
 						} `json:"providerConfigRef"`
 					} `json:"spec"`
@@ -68,10 +72,17 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 				if err := json.Unmarshal(crdJSON, &crd); err != nil {
 					t.Fatal(err)
 				}
+				if object.Kind != crd.Spec.Names.Kind || object.APIVersion != crd.Spec.Group+"/"+crd.Spec.Versions[0].Name {
+					t.Fatalf("example is %s %s; want %s/%s %s", object.APIVersion, object.Kind, crd.Spec.Group, crd.Spec.Versions[0].Name, crd.Spec.Names.Kind)
+				}
 				properties := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["forProvider"].Properties
+				attributes := terraformAttributes(t, "busbar_"+map[string]string{"config": "config", "hook": "hook", "virtualkey": "virtual_key"}[name])
 				for key := range object.Spec.ForProvider {
 					if _, ok := properties[key]; !ok {
 						t.Fatalf("example field %q is absent from generated CRD", key)
+					}
+					if attributes[snakeCase(key)].Deprecated {
+						t.Fatalf("example field %q is deprecated by the Terraform provider", key)
 					}
 				}
 
@@ -122,6 +133,15 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					}
 					if _, ok := body["config"].(map[string]any); !ok {
 						t.Fatal("missing config write model")
+					}
+				case "virtualkey":
+					// The bearer token is returned only at creation, as a connection detail.
+					ref := object.Spec.WriteConnectionSecretToRef
+					if ref["name"] == nil || ref["name"] == "" {
+						t.Fatal("virtual key example must write its one-time token to a connection secret")
+					}
+					if _, ok := ref["namespace"]; ok != (scope == "cluster") {
+						t.Fatal("only cluster-scoped connection secret references carry a namespace")
 					}
 				case "hook":
 					if fields["kind"] != "gate" || fields["module"] != "pii-redactor" || fields["prompt"] != "rw" || !reflect.DeepEqual(fields["phase"], []any{"request"}) {
@@ -199,4 +219,45 @@ func TestConfigSecretReferenceAdmissionRule(t *testing.T) {
 			}
 		})
 	}
+}
+
+type terraformAttribute struct {
+	Deprecated bool `json:"deprecated"`
+}
+
+// terraformAttributes returns the attributes of a resource in the embedded
+// Terraform provider schema.
+func terraformAttributes(t *testing.T, resource string) map[string]terraformAttribute {
+	t.Helper()
+	var schema struct {
+		ProviderSchemas map[string]struct {
+			ResourceSchemas map[string]struct {
+				Block struct {
+					Attributes map[string]terraformAttribute `json:"attributes"`
+				} `json:"block"`
+			} `json:"resource_schemas"`
+		} `json:"provider_schemas"`
+	}
+	if err := json.Unmarshal([]byte(providerSchema), &schema); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range schema.ProviderSchemas {
+		if r, ok := provider.ResourceSchemas[resource]; ok {
+			return r.Block.Attributes
+		}
+	}
+	t.Fatalf("resource %s missing from provider schema", resource)
+	return nil
+}
+
+func snakeCase(field string) string {
+	var b strings.Builder
+	for _, r := range field {
+		if unicode.IsUpper(r) {
+			b.WriteByte('_')
+			r = unicode.ToLower(r)
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

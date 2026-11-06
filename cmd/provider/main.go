@@ -19,11 +19,13 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
 	tjcontroller "github.com/crossplane/upjet/v2/pkg/controller"
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	authv1 "k8s.io/api/authorization/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -51,6 +53,13 @@ const (
 )
 
 func main() {
+	kingpin.FatalIfError(run(ctrl.SetupSignalHandler(), os.Args[1:], ctrl.GetConfig, metrics.Registry), "")
+}
+
+// run starts the provider with the given command-line arguments and blocks
+// until ctx is done. The API server configuration and the metrics registry are
+// parameters so that the start-up path can be exercised without a cluster.
+func run(ctx context.Context, args []string, getConfig func() (*rest.Config, error), registry prometheus.Registerer) error { //nolint:gocyclo // linear start-up sequence
 	var (
 		app                     = kingpin.New(filepath.Base(os.Args[0]), "Terraform based Crossplane provider for busbar").DefaultEnvars()
 		debug                   = app.Flag("debug", "Run with debug logging.").Short('d').Bool()
@@ -80,8 +89,15 @@ func main() {
 		}).String()
 	)
 
-	kingpin.MustParse(app.Parse(os.Args[1:]))
-	kingpin.FatalIfError(validateMetricInterval(*pollStateMetricInterval), "Invalid command-line options")
+	if _, err := app.Parse(args); err != nil {
+		return err
+	}
+	if err := validateMetricInterval(*pollStateMetricInterval); err != nil {
+		return errors.Wrap(err, "Invalid command-line options")
+	}
+	if err := validateMaxReconcileRate(*maxReconcileRate); err != nil {
+		return errors.Wrap(err, "Invalid command-line options")
+	}
 
 	zl := zap.New(zap.UseDevMode(*debug))
 	log := logging.NewLogrLogger(zl.WithName("provider-busbar"))
@@ -94,8 +110,10 @@ func main() {
 
 	log.Debug("Starting", "sync-period", syncPeriod.String(), "poll-interval", pollInterval.String(), "max-reconcile-rate", *maxReconcileRate)
 
-	cfg, err := ctrl.GetConfig()
-	kingpin.FatalIfError(err, "Cannot get API server rest config")
+	cfg, err := getConfig()
+	if err != nil {
+		return errors.Wrap(err, "Cannot get API server rest config")
+	}
 
 	// Get the TLS certs directory from the environment variables set by
 	// Crossplane if they're available.
@@ -104,19 +122,7 @@ func main() {
 	// via the command-line options, then these environment variables are used
 	// instead.
 	if !certsDirSet {
-		// backwards-compatibility concerns
-		xpCertsDir := os.Getenv(certsDirEnvVar)
-		if xpCertsDir == "" {
-			xpCertsDir = os.Getenv(tlsServerCertDirEnvVar)
-		}
-		if xpCertsDir == "" {
-			xpCertsDir = os.Getenv(webhookTLSCertDirEnvVar)
-		}
-		// we probably don't need this condition but just to be on the
-		// safe side, if we are missing any kingpin machinery details...
-		if xpCertsDir != "" {
-			*certsDir = xpCertsDir
-		}
+		*certsDir = crossplaneCertsDir(*certsDir, os.Getenv)
 	}
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -137,24 +143,38 @@ func main() {
 		LeaseDuration:              func() *time.Duration { d := 60 * time.Second; return &d }(),
 		RenewDeadline:              func() *time.Duration { d := 50 * time.Second; return &d }(),
 	})
-	kingpin.FatalIfError(err, "Cannot create controller manager")
-	kingpin.FatalIfError(apisCluster.AddToScheme(mgr.GetScheme()), "Cannot add cluster-scoped busbar APIs to scheme")
-	kingpin.FatalIfError(apisNamespaced.AddToScheme(mgr.GetScheme()), "Cannot add namespaced busbar APIs to scheme")
-	kingpin.FatalIfError(apiextensionsv1.AddToScheme(mgr.GetScheme()), "Cannot add api-extensions APIs to scheme")
-	kingpin.FatalIfError(authv1.AddToScheme(mgr.GetScheme()), "Cannot add k8s authorization APIs to scheme")
+	if err != nil {
+		return errors.Wrap(err, "Cannot create controller manager")
+	}
+	if err := apisCluster.AddToScheme(mgr.GetScheme()); err != nil {
+		return errors.Wrap(err, "Cannot add cluster-scoped busbar APIs to scheme")
+	}
+	if err := apisNamespaced.AddToScheme(mgr.GetScheme()); err != nil {
+		return errors.Wrap(err, "Cannot add namespaced busbar APIs to scheme")
+	}
+	if err := apiextensionsv1.AddToScheme(mgr.GetScheme()); err != nil {
+		return errors.Wrap(err, "Cannot add api-extensions APIs to scheme")
+	}
 
 	metricRecorder := managed.NewMRMetricRecorder()
 	stateMetrics := statemetrics.NewMRStateMetrics()
 
-	metrics.Registry.MustRegister(metricRecorder)
-	metrics.Registry.MustRegister(stateMetrics)
+	if err := registry.Register(metricRecorder); err != nil {
+		return errors.Wrap(err, "Cannot register managed resource metrics")
+	}
+	if err := registry.Register(stateMetrics); err != nil {
+		return errors.Wrap(err, "Cannot register managed resource state metrics")
+	}
+
+	// --max-reconcile-rate is a process-wide cap, so both scopes share one limiter.
+	globalRateLimiter := ratelimiter.NewGlobal(*maxReconcileRate)
 
 	clusterFeatures := &feature.Flags{}
 	namespacedFeatures := &feature.Flags{}
 	clusterOpts := tjcontroller.Options{
 		Options: xpcontroller.Options{
 			Logger:                  log,
-			GlobalRateLimiter:       ratelimiter.NewGlobal(*maxReconcileRate),
+			GlobalRateLimiter:       globalRateLimiter,
 			PollInterval:            *pollInterval,
 			MaxConcurrentReconciles: *maxReconcileRate,
 			Features:                clusterFeatures,
@@ -164,9 +184,7 @@ func main() {
 				MRStateMetrics:          stateMetrics,
 			},
 		},
-		Provider: config.GetProvider(),
-		// use the following WorkspaceStoreOption to enable the shared gRPC mode
-		// terraform.WithProviderRunner(terraform.NewSharedProvider(log, os.Getenv("TERRAFORM_NATIVE_PROVIDER_PATH"), terraform.WithNativeProviderArgs("-debuggable")))
+		Provider:       config.GetProvider(),
 		WorkspaceStore: newWorkspaceStore(log, clusterFeatures),
 		SetupFn:        clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion),
 		StartWebhooks:  *certsDir != "",
@@ -175,7 +193,7 @@ func main() {
 	namespacedOpts := tjcontroller.Options{
 		Options: xpcontroller.Options{
 			Logger:                  log,
-			GlobalRateLimiter:       ratelimiter.NewGlobal(*maxReconcileRate),
+			GlobalRateLimiter:       globalRateLimiter,
 			PollInterval:            *pollInterval,
 			MaxConcurrentReconciles: *maxReconcileRate,
 			Features:                namespacedFeatures,
@@ -185,9 +203,7 @@ func main() {
 				MRStateMetrics:          stateMetrics,
 			},
 		},
-		Provider: config.GetProviderNamespaced(),
-		// use the following WorkspaceStoreOption to enable the shared gRPC mode
-		// terraform.WithProviderRunner(terraform.NewSharedProvider(log, os.Getenv("TERRAFORM_NATIVE_PROVIDER_PATH"), terraform.WithNativeProviderArgs("-debuggable")))
+		Provider:       config.GetProviderNamespaced(),
 		WorkspaceStore: newWorkspaceStore(log, namespacedFeatures),
 		SetupFn:        clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion),
 		StartWebhooks:  *certsDir != "",
@@ -205,7 +221,10 @@ func main() {
 		log.Info("Alpha feature enabled", "flag", feature.EnableAlphaChangeLogs)
 
 		conn, err := grpc.NewClient("unix://"+*changelogsSocketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
-		kingpin.FatalIfError(err, "failed to create change logs client connection at %s", *changelogsSocketPath)
+		if err != nil {
+			return errors.Wrapf(err, "failed to create change logs client connection at %s", *changelogsSocketPath)
+		}
+		defer conn.Close() //nolint:errcheck // nothing to report once the provider is stopping
 
 		clo := xpcontroller.ChangeLogOptions{
 			ChangeLogger: managed.NewGRPCChangeLogger(
@@ -216,26 +235,38 @@ func main() {
 		namespacedOpts.ChangeLogOptions = &clo
 	}
 
-	canSafeStart, err := canWatchCRD(context.TODO(), mgr)
-	kingpin.FatalIfError(err, "SafeStart precheck failed")
+	canSafeStart, err := canWatchCRD(ctx, mgr)
+	if err != nil {
+		return errors.Wrap(err, "SafeStart precheck failed")
+	}
 	if canSafeStart {
 		crdGate := new(gate.Gate[schema.GroupVersionKind])
 		clusterOpts.Gate = crdGate
 		namespacedOpts.Gate = crdGate
-		kingpin.FatalIfError(customresourcesgate.Setup(mgr, xpcontroller.Options{
+		if err := customresourcesgate.Setup(mgr, xpcontroller.Options{
 			Logger:                  log,
 			Gate:                    crdGate,
 			MaxConcurrentReconciles: 1,
-		}), "Cannot setup CRD gate")
-		kingpin.FatalIfError(controllerCluster.SetupGated(mgr, clusterOpts), "Cannot setup cluster-scoped busbar controllers")
-		kingpin.FatalIfError(controllerNamespaced.SetupGated(mgr, namespacedOpts), "Cannot setup namespaced busbar controllers")
+		}); err != nil {
+			return errors.Wrap(err, "Cannot setup CRD gate")
+		}
+		if err := controllerCluster.SetupGated(mgr, clusterOpts); err != nil {
+			return errors.Wrap(err, "Cannot setup cluster-scoped busbar controllers")
+		}
+		if err := controllerNamespaced.SetupGated(mgr, namespacedOpts); err != nil {
+			return errors.Wrap(err, "Cannot setup namespaced busbar controllers")
+		}
 	} else {
 		log.Info("Provider has missing RBAC permissions for watching CRDs, controller SafeStart capability will be disabled")
-		kingpin.FatalIfError(controllerCluster.Setup(mgr, clusterOpts), "Cannot setup cluster-scoped busbar controllers")
-		kingpin.FatalIfError(controllerNamespaced.Setup(mgr, namespacedOpts), "Cannot setup namespaced busbar controllers")
+		if err := controllerCluster.Setup(mgr, clusterOpts); err != nil {
+			return errors.Wrap(err, "Cannot setup cluster-scoped busbar controllers")
+		}
+		if err := controllerNamespaced.Setup(mgr, namespacedOpts); err != nil {
+			return errors.Wrap(err, "Cannot setup namespaced busbar controllers")
+		}
 	}
 
-	kingpin.FatalIfError(mgr.Start(ctrl.SetupSignalHandler()), "Cannot start controller manager")
+	return errors.Wrap(mgr.Start(ctx), "Cannot start controller manager")
 }
 
 func canWatchCRD(ctx context.Context, mgr manager.Manager) (bool, error) {

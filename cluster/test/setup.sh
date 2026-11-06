@@ -3,7 +3,10 @@ set -aeuo pipefail
 
 echo "Running setup.sh"
 echo "Creating cloud credential secret..."
-${KUBECTL} -n crossplane-system create secret generic provider-secret --from-literal=credentials="${UPTEST_CLOUD_CREDENTIALS}" --dry-run=client -o yaml | ${KUBECTL} apply -f -
+# Pass the credentials on stdin so they never appear in a process command line.
+printf '%s' "${UPTEST_CLOUD_CREDENTIALS}" |
+    ${KUBECTL} -n crossplane-system create secret generic provider-secret --from-file=credentials=/dev/stdin --dry-run=client -o yaml |
+    ${KUBECTL} apply -f -
 
 echo "Waiting until provider is healthy..."
 ${KUBECTL} wait provider.pkg --all --for condition=Healthy --timeout 5m
@@ -40,6 +43,3 @@ spec:
       namespace: crossplane-system
       key: credentials
 EOF
-
-${KUBECTL} wait provider.pkg --all --for condition=Healthy --timeout 5m
-${KUBECTL} -n crossplane-system wait --for=condition=Available deployment --all --timeout=5m

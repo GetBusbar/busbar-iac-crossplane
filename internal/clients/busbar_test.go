@@ -11,7 +11,7 @@ func TestParseCredentials(t *testing.T) {
 		got, err := parseCredentials([]byte(input))
 		want := map[string]any{"endpoint": "https://example.test", "token": "secret", "insecure": true}
 		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("credential types mismatch: %v", err)
+			t.Fatalf("parseCredentials(%s) = %v, %v; want %v", input, got, err, want)
 		}
 	}
 	got, err := parseCredentials([]byte(`{"insecure":false,"client_key_pem":"private-key","ca_cert_pem":"CA"}`))
@@ -25,6 +25,28 @@ func TestParseCredentials(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), "secret-invalid") {
 			t.Fatal("credential leaked in error")
+		}
+	}
+}
+
+func TestParseCredentialsLegacyFalseAndEmptyValues(t *testing.T) {
+	for _, input := range []string{`{"insecure":"false"}`, `{"insecure":"0"}`, `{"insecure":false}`} {
+		got, err := parseCredentials([]byte(input))
+		if err != nil || !reflect.DeepEqual(got, map[string]any{"insecure": false}) {
+			t.Fatalf("parseCredentials(%s) = %v, %v; want insecure=false", input, got, err)
+		}
+	}
+	// Empty strings and nulls mean "not set" and are left to the provider's defaults.
+	got, err := parseCredentials([]byte(`{"endpoint":"","token":null,"insecure":"","ca_cert_pem":"CA"}`))
+	if err != nil || !reflect.DeepEqual(got, map[string]any{"ca_cert_pem": "CA"}) {
+		t.Fatalf("parseCredentials() = %v, %v; want only ca_cert_pem", got, err)
+	}
+}
+
+func TestParseCredentialsRejectsNonBooleanInsecure(t *testing.T) {
+	for _, input := range []string{`{"insecure":2}`, `{"insecure":["true"]}`, `{"insecure":"yes"}`} {
+		if _, err := parseCredentials([]byte(input)); err == nil || err.Error() != "insecure must be a boolean" {
+			t.Fatalf("parseCredentials(%s) error = %v; want insecure must be a boolean", input, err)
 		}
 	}
 }

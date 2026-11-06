@@ -1,7 +1,5 @@
 # provider-busbar
 
-[![codecov](https://codecov.io/gh/GetBusbar/provider-busbar/branch/dev/graph/badge.svg)](https://codecov.io/gh/GetBusbar/provider-busbar)
-
 A [Crossplane](https://crossplane.io) provider for **busbar**, the LLM gateway
 admin API, generated with [Upjet](https://github.com/crossplane/upjet) from the
 [`getbusbar/busbar`](https://github.com/GetBusbar/terraform-provider-busbar)
@@ -15,7 +13,7 @@ provider as the runtime engine.
 
 | Kind         | API group                     | Terraform resource   | Purpose |
 |--------------|-------------------------------|----------------------|---------|
-| `VirtualKey` | `busbar.busbar.crossplane.io` | `busbar_virtual_key` | Mintable/revocable governance key with budget + rate caps. |
+| `VirtualKey` | `busbar.busbar.crossplane.io` | `busbar_virtual_key` | Pool-scoped governance key; its bearer token is returned once, as a connection secret. |
 | `Hook`       | `busbar.busbar.crossplane.io` | `busbar_hook`        | Prompt/webhook hook attached to the gateway pipeline. |
 | `Config`     | `busbar.busbar.crossplane.io` | `busbar_config`      | Versioned gateway configuration document. |
 
@@ -52,7 +50,9 @@ Then create a `ProviderConfig` referencing a `Secret` with your busbar admin
 credentials:
 
 ```bash
-kubectl apply -f examples/cluster/providerconfig/secret.yaml.tmpl   # edit first
+cp examples/cluster/providerconfig/secret.yaml.tmpl examples/cluster/providerconfig/secret.yaml
+# edit secret.yaml (git-ignored) and put in your endpoint and admin token
+kubectl apply -f examples/cluster/providerconfig/secret.yaml
 kubectl apply -f examples/cluster/providerconfig/providerconfig.yaml
 ```
 
@@ -79,8 +79,15 @@ make build            # build the provider binary
 make run              # run the provider out-of-cluster
 ```
 
-Regenerating the schema (when the upstream provider changes) requires the
-`getbusbar/busbar` provider to be resolvable by `terraform providers schema`.
+`make run` uses your kubeconfig and disables webhooks. Each workspace runs
+`terraform init`, which needs the provider from a filesystem mirror (no registry
+release exists): point `TF_CLI_CONFIG_FILE` at a config like
+`cluster/images/provider-busbar/terraformrc.hcl` whose mirror holds the binary
+built by `scripts/build_terraform_provider.sh`.
+
+`make generate` rebuilds `config/schema.json` with `terraform providers schema`
+against the provider compiled from `TERRAFORM_PROVIDER_REF` (no registry release
+is needed).
 The committed `config/schema.json` was exported with Terraform 1.5.7 and the
 protocol 6 provider built from Terraform provider commit
 `2bf37cc3e31256a8028c5ae94aca13abc0dce37f`. Its SHA-256 is
@@ -93,10 +100,10 @@ require an external registry release.
 development override and reads docs from that checkout. Put the configured
 Go version on `PATH` before generating; automatic toolchain downloads are disabled.
 
-Example tests with cloud credentials require a maintainer to approve an exact
-commit in a PR comment: `/test-examples="examples/cluster/busbar" FULL_40_CHARACTER_COMMIT_SHA`.
-Both example discovery and the test job check out that immutable revision.
-A subsequent PR push requires a new approval comment.
+End-to-end example tests run locally with `make e2e`, which deploys the provider
+into a kind control plane and runs Uptest. Set `UPTEST_EXAMPLE_LIST` to a
+comma-separated list of example manifests and `UPTEST_CLOUD_CREDENTIALS` to the
+credential JSON described above.
 
 ## Publishing
 
@@ -108,9 +115,8 @@ To publish to the Upbound Marketplace / an OCI registry:
    `xpkg.upbound.io/getbusbar/provider-busbar:vX.Y.Z` or
    `ghcr.io/getbusbar/provider-busbar:vX.Y.Z`.
 
-Required secrets in CI: a registry token (`XPKG_ACCESS_ID` /
-`XPKG_TOKEN` for Upbound, or `GITHUB_TOKEN`/PAT for ghcr.io). The provider
-image must also embed the `terraform-provider-busbar` binary in its filesystem
+Pushing requires a registry login (`XPKG_ACCESS_ID` / `XPKG_TOKEN` for Upbound,
+or a token with `packages:write` for ghcr.io). The provider image must also embed the `terraform-provider-busbar` binary in its filesystem
 mirror (see `cluster/images/provider-busbar/`).
 
 ## License
