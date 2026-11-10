@@ -43,11 +43,7 @@ func GetProvider() *ujconfig.Provider {
 			ExternalNameConfigurations(),
 		))
 
-	for _, configure := range []func(provider *ujconfig.Provider){
-		busbarCluster.Configure,
-	} {
-		configure(pc)
-	}
+	busbarCluster.Configure(pc)
 
 	pc.ConfigureResources()
 	return pc
@@ -69,11 +65,7 @@ func GetProviderNamespaced() *ujconfig.Provider {
 			ManagedResourceNamespace: "crossplane-system",
 		}))
 
-	for _, configure := range []func(provider *ujconfig.Provider){
-		busbarNamespaced.Configure,
-	} {
-		configure(pc)
-	}
+	busbarNamespaced.Configure(pc)
 
 	pc.ConfigureResources()
 	return pc

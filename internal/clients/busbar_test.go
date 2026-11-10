@@ -14,8 +14,8 @@ func TestParseCredentials(t *testing.T) {
 			t.Fatalf("parseCredentials(%s) = %v, %v; want %v", input, got, err, want)
 		}
 	}
-	got, err := parseCredentials([]byte(`{"insecure":false,"client_key_pem":"private-key","ca_cert_pem":"CA"}`))
-	if err != nil || got["insecure"] != false || got["client_key_pem"] != "private-key" || got["ca_cert_pem"] != "CA" {
+	got, err := parseCredentials([]byte(`{"insecure":false,"client_cert_pem":"cert","client_key_pem":"private-key","ca_cert_pem":"CA"}`))
+	if err != nil || got["insecure"] != false || got["client_cert_pem"] != "cert" || got["client_key_pem"] != "private-key" || got["ca_cert_pem"] != "CA" {
 		t.Fatal("TLS credentials did not round-trip")
 	}
 	for _, input := range []string{`{"insecure":"secret-invalid"}`, `{"token":123}`, `{"token":{"secret-invalid":true}}`, `{"token":"secret-invalid"`} {
