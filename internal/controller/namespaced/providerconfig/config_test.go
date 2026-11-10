@@ -66,13 +66,23 @@ func TestSetupGatedSetsUpOnceGVKsExist(t *testing.T) {
 		t.Fatalf("gated set-up logged %v; want a clean set-up", logged)
 	}
 	o := controller.Options{Options: xpcontroller.Options{Logger: logging.NewNopLogger()}}
-	if err := Setup(newManager(t, &logged), o); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("Setup() after the gate opened = %v; want duplicate controller error", err)
+	// Both sub-controllers must have been registered: verify each independently.
+	if err := setupCluster(newManager(t, &logged), o); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("setupCluster() after the gate opened = %v; want duplicate controller error", err)
+	}
+	if err := setupNamespaced(newManager(t, &logged), o); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("setupNamespaced() after the gate opened = %v; want duplicate controller error", err)
 	}
 
 	// A failing gated set-up has no caller to return to, so it must be logged.
+	// Both sub-setups are attempted independently, so both failures are logged.
 	setupGatedAndOpen(t, newManager(t, &logged))
-	if len(logged) != 1 || !strings.Contains(logged[0], "unable to setup reconcilers") || !strings.Contains(logged[0], "already exists") {
-		t.Fatalf("logged %v; want the gated set-up error", logged)
+	if len(logged) != 2 {
+		t.Fatalf("logged %v; want two gated set-up errors (one per sub-controller)", logged)
+	}
+	for _, entry := range logged {
+		if !strings.Contains(entry, "unable to setup reconciler") || !strings.Contains(entry, "already exists") {
+			t.Fatalf("unexpected log entry %q; want gated set-up error with 'already exists'", entry)
+		}
 	}
 }
