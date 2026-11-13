@@ -17,7 +17,7 @@ TERRAFORM_VERSION_VALID := $(shell [ "$(TERRAFORM_VERSION)" = "`printf "$(TERRAF
 export TERRAFORM_PROVIDER_SOURCE ?= getbusbar/busbar
 export TERRAFORM_PROVIDER_REPO ?= https://github.com/GetBusbar/terraform-provider-busbar
 export TERRAFORM_PROVIDER_REF ?= 2bf37cc3e31256a8028c5ae94aca13abc0dce37f
-export TERRAFORM_PROVIDER_GO_VERSION ?= 1.27.3
+export TERRAFORM_PROVIDER_GO_VERSION ?= 1.27.4
 export TERRAFORM_PROVIDER_VERSION ?= 0.1.0
 export TERRAFORM_NATIVE_PROVIDER_BINARY ?= terraform-provider-busbar_v$(TERRAFORM_PROVIDER_VERSION)
 export TERRAFORM_DOCS_PATH ?= docs/resources
