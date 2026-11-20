@@ -15,6 +15,7 @@ variables:
   GIT_DEPTH: "1"
 
 go-check:
+  extends: .go-setup
   stage: check
   script:
     - go version
@@ -22,3 +23,11 @@ go-check:
     - go build ./...
     - go vet ./...
     - go test ./...
+# The runner VMs carry no Go: install the sha256-pinned toolchain go.mod names.
+.go-setup:
+  before_script:
+    - curl -fsSL --retry 3 -o /tmp/go.tgz https://go.dev/dl/go1.26.11.linux-amd64.tar.gz
+    - echo "9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec  /tmp/go.tgz" | sha256sum -c -
+    - mkdir -p $HOME/goroot && tar -C $HOME/goroot -xzf /tmp/go.tgz
+    - export PATH=$HOME/goroot/go/bin:$PATH GOTOOLCHAIN=local
+    - go version
