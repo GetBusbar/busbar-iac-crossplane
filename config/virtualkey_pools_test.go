@@ -88,8 +88,9 @@ func TestVirtualKeyPoolsSerialization(t *testing.T) {
 							t.Run(field, func(t *testing.T) { assertPoolValue(t, values, "allowedPools", tc.want) })
 						}
 					})
+					initOnly := decodeVirtualKeyPools(t, factory, fmt.Sprintf(`{"spec":{"initProvider":%s}}`, tc.fields))
 					for field, getter := range map[string]func() (map[string]any, error){
-						"parameters": key.GetParameters, "initParameters": key.GetInitParameters, "observation": key.GetObservation,
+						"parameters": key.GetParameters, "initParameters": initOnly.GetInitParameters, "observation": key.GetObservation,
 					} {
 						t.Run(field, func(t *testing.T) {
 							values, err := getter()
