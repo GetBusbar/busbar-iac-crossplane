@@ -62,8 +62,11 @@ legacy `"true"`/`"false"` and `"1"`/`"0"` strings are also accepted).
 
 For a cluster-scoped `ProviderConfig` or `ClusterProviderConfig`, set
 `spec.credentials.source: None` to use `BUSBAR_ENDPOINT` and
-`BUSBAR_ADMIN_TOKEN` from the provider process environment. A namespaced
-`ProviderConfig` requires an explicit credential source.
+`BUSBAR_ADMIN_TOKEN` from the provider process environment; a cluster-owned
+Secret that omits `endpoint` or `token` also takes that value from the
+environment. A namespaced `ProviderConfig` must use `source: Secret`, and its
+credentials must set both `endpoint` and `token`, so it never reaches the
+provider process environment or filesystem.
 
 ## Usage
 

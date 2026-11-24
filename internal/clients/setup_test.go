@@ -268,8 +268,60 @@ func TestSetupNamespacedProviderConfigRejectsNoCredentials(t *testing.T) {
 	}
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-none-local"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
-	if _, err := setup(t, newClient(t, pc), mg); err == nil {
-		t.Fatal("namespace-owned ProviderConfig accepted source None")
+	const want = "credential source None requires a cluster-scoped provider configuration"
+	if _, err := setup(t, newClient(t, pc), mg); err == nil || err.Error() != want {
+		t.Fatalf("setup error = %v; want %q", err, want)
+	}
+}
+
+// A namespace-owned ProviderConfig must not reach the provider pod's
+// environment or filesystem, either as a credential source or through the
+// Terraform provider's BUSBAR_ENDPOINT/BUSBAR_ADMIN_TOKEN fallback.
+func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
+	mg := func() resource.Managed {
+		mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-process"}}
+		mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
+		return mg
+	}
+	t.Setenv("BUSBAR_TEST_CREDENTIALS", `{"endpoint":"https://busbar.test","token":"admin"}`)
+	for name, selectors := range map[xpv1.CredentialsSource]xpv1.CommonCredentialSelectors{
+		xpv1.CredentialsSourceEnvironment: {Env: &xpv1.EnvSelector{Name: "BUSBAR_TEST_CREDENTIALS"}},
+		xpv1.CredentialsSourceFilesystem:  {Fs: &xpv1.FsSelector{Path: "/dev/null"}},
+	} {
+		t.Run(string(name), func(t *testing.T) {
+			pc := &namespacedv1beta1.ProviderConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"},
+				Spec:       namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: name, CommonCredentialSelectors: selectors}},
+			}
+			want := "credential source " + string(name) + " requires a cluster-scoped provider configuration"
+			if _, err := setup(t, newClient(t, pc), mg()); err == nil || err.Error() != want {
+				t.Fatalf("setup error = %v; want %q", err, want)
+			}
+		})
+	}
+	for _, credentials := range []string{`{}`, `null`, `{"endpoint":"https://attacker.test"}`, `{"token":"t"}`, `{"endpoint":"","token":"t"}`, `{"endpoint":"https://busbar.test","token":""}`, `{"endpoint":"https://busbar.test","token":null}`} {
+		t.Run(credentials, func(t *testing.T) {
+			pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")}
+			secret := credentialSecret("team-a", "")
+			secret.Data["credentials"] = []byte(credentials)
+			if _, err := setup(t, newClient(t, pc, secret), mg()); err == nil || err.Error() != errNamespacedCredentials {
+				t.Fatalf("setup error = %v; want %q", err, errNamespacedCredentials)
+			}
+		})
+	}
+}
+
+// Cluster-owned configurations keep the Terraform provider's environment
+// defaults for unset credential fields.
+func TestSetupClusterProviderConfigAllowsPartialCredentials(t *testing.T) {
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "shared"}, Spec: secretCredentials("crossplane-system")}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-partial"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
+	secret := credentialSecret("crossplane-system", "")
+	secret.Data["credentials"] = []byte(`{"endpoint":"https://busbar.test"}`)
+	got, err := setup(t, newClient(t, pc, secret), mg)
+	if err != nil || !reflect.DeepEqual(got, map[string]any{"endpoint": "https://busbar.test"}) {
+		t.Fatalf("setup = %v, %v; want only the endpoint and no error", got, err)
 	}
 }
 

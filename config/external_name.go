@@ -15,8 +15,8 @@ import (
 //   - busbar_virtual_key: the server assigns an opaque id (vk_...) at create.
 //     The plaintext secret is only returned once, so the id is the stable
 //     external name -> IdentifierFromProvider.
-//   - busbar_config: the document is versioned by the server; the "id" is
-//     provider-assigned -> IdentifierFromProvider.
+//   - busbar_config: a per-gateway singleton whose "id" is set by the
+//     provider (always "config") -> IdentifierFromProvider.
 //   - busbar_hook: identified by its "name" (there is no separate id
 //     attribute; ImportState passes through name) -> NameAsIdentifier.
 var ExternalNameConfigs = map[string]config.ExternalName{
