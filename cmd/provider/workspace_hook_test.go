@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,97 @@ import (
 	namespaced "github.com/GetBusbar/provider-busbar/apis/namespaced/busbar/v1alpha1"
 	"github.com/GetBusbar/provider-busbar/config"
 )
+
+// An explicit empty phase list selects all stages and must override a narrower
+// initProvider list when the runtime produces Terraform configuration.
+func TestWorkspaceHookEmptyPhase(t *testing.T) {
+	for _, scope := range []string{"cluster", "namespaced"} {
+		for _, tc := range []struct {
+			name, forFields, initFields string
+			initOnly                    bool
+		}{
+			{"emptyOverridesInit", `,"phase":[]`, `"phase":["request"]`, false},
+			{"emptyInitOnly", "", `"phase":[]`, true},
+		} {
+			t.Run(scope+"/"+tc.name, func(t *testing.T) {
+				var managed resource.Terraformed = &cluster.Hook{}
+				provider := config.GetProvider()
+				if scope == "namespaced" {
+					managed = &namespaced.Hook{}
+					provider = config.GetProviderNamespaced()
+				}
+				fixture := fmt.Sprintf(`{"metadata":{"name":"hook","namespace":"default"},"spec":{"forProvider":{"kind":"gate","module":"installed-plugin"%s},"initProvider":{%s}}}`, tc.forFields, tc.initFields)
+				if err := json.Unmarshal([]byte(fixture), managed); err != nil {
+					t.Fatal(err)
+				}
+				t.Run("typedJSON", func(t *testing.T) {
+					wire, err := json.Marshal(managed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var output struct {
+						Spec struct {
+							ForProvider struct {
+								Phase json.RawMessage `json:"phase"`
+							} `json:"forProvider"`
+							InitProvider struct {
+								Phase json.RawMessage `json:"phase"`
+							} `json:"initProvider"`
+						} `json:"spec"`
+					}
+					if err := json.Unmarshal(wire, &output); err != nil {
+						t.Fatal(err)
+					}
+					if tc.initOnly {
+						if len(output.Spec.ForProvider.Phase) != 0 || string(output.Spec.InitProvider.Phase) != "[]" {
+							t.Fatalf("init-only phase lost distinction: %s", wire)
+						}
+					} else if string(output.Spec.ForProvider.Phase) != "[]" {
+						t.Fatalf("explicit empty forProvider phase lost: %s", wire)
+					}
+				})
+				flags := &feature.Flags{}
+				flags.Enable(feature.EnableBetaManagementPolicies)
+				dir := t.TempDir()
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: "0.1.0"}, Configuration: map[string]any{}}
+				producer, err := terraform.NewFileProducer(context.Background(), newConfigSecretReader(t, ""), dir, managed, setup, provider.Resources["busbar_hook"], terraform.WithFileProducerFeatures(flags))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := producer.WriteMainTF(); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(filepath.Join(dir, "main.tf.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var output struct {
+					Resource map[string]map[string]struct {
+						Phase     json.RawMessage `json:"phase"`
+						Lifecycle struct {
+							IgnoreChanges []string `json:"ignore_changes"`
+						} `json:"lifecycle"`
+					} `json:"resource"`
+				}
+				if err := json.Unmarshal(data, &output); err != nil {
+					t.Fatal(err)
+				}
+				got := output.Resource["busbar_hook"]["hook"]
+				if string(got.Phase) != "[]" {
+					t.Errorf("phase = %s; want [] (all stages)", got.Phase)
+				}
+				ignored := got.Lifecycle.IgnoreChanges
+				if tc.initOnly {
+					if len(ignored) != 1 || ignored[0] != "phase" {
+						t.Errorf("ignore_changes = %v; want [phase]", ignored)
+					}
+				} else if len(ignored) != 0 {
+					t.Errorf("ignore_changes = %v; want none for explicit forProvider phase", ignored)
+				}
+			})
+		}
+	}
+}
 
 // Hook settings are a Secret reference like the Config document, so an
 // init-only reference must likewise be ignored after creation.
