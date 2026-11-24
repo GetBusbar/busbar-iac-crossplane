@@ -17,7 +17,7 @@ type VirtualKeyInitParameters struct {
 
 	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
 	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-	AllowedPools []*string `json:"allowedPools,omitempty" tf:"allowed_pools,omitempty"`
+	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; configure budget windows on gateway groups.
 	// Unsupported since busbar 1.5; configure budget windows on gateway groups.
@@ -48,7 +48,7 @@ type VirtualKeyObservation struct {
 
 	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
 	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-	AllowedPools []*string `json:"allowedPools,omitempty" tf:"allowed_pools,omitempty"`
+	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
 	// style access key id, when issue_aws_credential is true. Returned only at creation.
 	// AWS-style access key id, when issue_aws_credential is true. Returned only at creation.
@@ -95,7 +95,7 @@ type VirtualKeyParameters struct {
 	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
 	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
 	// +kubebuilder:validation:Optional
-	AllowedPools []*string `json:"allowedPools,omitempty" tf:"allowed_pools,omitempty"`
+	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; configure budget windows on gateway groups.
 	// Unsupported since busbar 1.5; configure budget windows on gateway groups.

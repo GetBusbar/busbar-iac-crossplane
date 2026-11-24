@@ -9,7 +9,7 @@ import (
 )
 
 // Repeating the registration scenarios must work in the same test process,
-// as it does when CI runs tests with -count to expose retained global state.
+// including when tests are run with -count to expose retained global state.
 func TestControllerRegistrationScenariosRepeat(t *testing.T) {
 	executable, err := os.Executable()
 	if err != nil {

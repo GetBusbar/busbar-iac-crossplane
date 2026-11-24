@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetBusbar/provider-busbar/internal/testutil"
+
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
 	"github.com/prometheus/client_golang/prometheus"
@@ -199,6 +201,9 @@ func TestRunReportsSafeStartPrecheckError(t *testing.T) {
 // controllers when the provider may not watch CRDs.
 
 func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
+	if !testutil.RunInSubprocess(t) {
+		return
+	}
 	server := newFakeAPIServer(t, true, 0)
 	registry := prometheus.NewRegistry()
 	args := requiredArgs("--debug", "--enable-changelogs", "--changelogs-socket-path=/nonexistent/changelogs.sock")
@@ -226,6 +231,9 @@ func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
 }
 
 func TestRunWithoutCRDWatchSetsUpControllersBeforeStart(t *testing.T) {
+	if !testutil.RunInSubprocess(t) {
+		return
+	}
 	// The busbar controllers are set up without the CRD gate; an unusable
 	// metrics address then makes the manager fail to start.
 	server := newFakeAPIServer(t, false, 0)
