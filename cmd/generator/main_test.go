@@ -7,11 +7,11 @@ import (
 	"testing"
 )
 
-// The committed generated sources must be exactly what fixSecretInit produces,
+// The committed generated sources must be exactly what fixGeneratedResources produces,
 // so that `make generate` and the checked-in tree agree.
-func TestCommittedSourcesHaveSecretInitFixes(t *testing.T) {
+func TestCommittedSourcesHaveGeneratedResourceFixes(t *testing.T) {
 	for _, scope := range []string{"cluster", "namespaced"} {
-		for _, r := range secretInitReplacements(scope) {
+		for _, r := range generatedResourceReplacements(scope) {
 			path := filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file)
 			data, err := os.ReadFile(path)
 			if err != nil {
@@ -27,7 +27,7 @@ func TestCommittedSourcesHaveSecretInitFixes(t *testing.T) {
 	}
 }
 
-func TestFixSecretInitRejectsChangedGeneratorOutput(t *testing.T) {
+func TestFixGeneratedResourcesRejectsChangedGeneratorOutput(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "apis", "cluster", "busbar", "v1alpha1")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -37,9 +37,9 @@ func TestFixSecretInitRejectsChangedGeneratorOutput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "zz_config_types.go"), []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := fixSecretInit(root)
-	if err == nil || !strings.Contains(err.Error(), "secret init generator contract changed") {
-		t.Fatalf("fixSecretInit() error = %v; want contract error", err)
+	err := fixGeneratedResources(root)
+	if err == nil || !strings.Contains(err.Error(), "generated resource contract changed") {
+		t.Fatalf("fixGeneratedResources() error = %v; want contract error", err)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "zz_config_types.go")); string(data) != original {
 		t.Fatal("unmatched generator output was rewritten")
@@ -48,7 +48,7 @@ func TestFixSecretInitRejectsChangedGeneratorOutput(t *testing.T) {
 
 // Reversing the committed rewrites yields the raw generator output; fixing that
 // again must reproduce the committed sources byte for byte.
-func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
+func TestFixGeneratedResourcesReproducesCommittedSources(t *testing.T) {
 	root := t.TempDir()
 	want := map[string]string{}
 	for _, scope := range []string{"cluster", "namespaced"} {
@@ -57,7 +57,7 @@ func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := map[string]string{}
-		for _, r := range secretInitReplacements(scope) {
+		for _, r := range generatedResourceReplacements(scope) {
 			if _, ok := raw[r.file]; !ok {
 				data, err := os.ReadFile(filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file))
 				if err != nil {
@@ -67,7 +67,7 @@ func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
 				raw[r.file] = string(data)
 			}
 		}
-		replacements := secretInitReplacements(scope)
+		replacements := generatedResourceReplacements(scope)
 		for i := len(replacements) - 1; i >= 0; i-- {
 			r := replacements[i]
 			raw[r.file] = strings.ReplaceAll(raw[r.file], r.new, r.old)
@@ -78,7 +78,7 @@ func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
 			}
 		}
 	}
-	if err := fixSecretInit(root); err != nil {
+	if err := fixGeneratedResources(root); err != nil {
 		t.Fatal(err)
 	}
 	for path, data := range want {
@@ -87,7 +87,7 @@ func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(got) != data {
-			t.Errorf("%s differs from the committed source after fixSecretInit", path)
+			t.Errorf("%s differs from the committed source after fixGeneratedResources", path)
 		}
 	}
 }

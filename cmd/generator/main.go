@@ -23,7 +23,7 @@ func main() {
 		panic(fmt.Sprintf("cannot calculate the absolute path with %s: %v", rootDir, err))
 	}
 	pipeline.Run(config.GetProvider(), config.GetProviderNamespaced(), absRootDir)
-	if err := fixSecretInit(absRootDir); err != nil {
+	if err := fixGeneratedResources(absRootDir); err != nil {
 		panic(err)
 	}
 }
@@ -34,15 +34,13 @@ type replacement struct {
 	count          int
 }
 
-// fixSecretInit bridges the upstream generator's sensitive init fields to its
-// Terraform lifecycle calculation. Secret values remain in Kubernetes Secrets;
-// only field presence is exposed before Upjet resolves sensitive parameters.
-// Keep this after pipeline.Run and before controller-gen so CRDs and deep copies
-// are generated from the corrected optional selector shape.
-func fixSecretInit(root string) error {
+// fixGeneratedResources preserves sensitive-field presence and VirtualKey list
+// semantics across the upstream generator's Kubernetes and Terraform conversions.
+// Keep this after pipeline.Run and before controller-gen so generated APIs agree.
+func fixGeneratedResources(root string) error {
 	for _, scope := range []string{"cluster", "namespaced"} {
 		dir := filepath.Join(root, "apis", scope, "busbar", "v1alpha1")
-		for _, r := range secretInitReplacements(scope) {
+		for _, r := range generatedResourceReplacements(scope) {
 			path := filepath.Join(dir, r.file)
 			data, err := os.ReadFile(path)
 			if err != nil {
@@ -50,11 +48,11 @@ func fixSecretInit(root string) error {
 			}
 			old := []byte(r.old)
 			if n := bytes.Count(data, old); n != r.count {
-				return fmt.Errorf("secret init generator contract changed in %s: expected %d matches, got %d", path, r.count, n)
+				return fmt.Errorf("generated resource contract changed in %s: expected %d matches, got %d", path, r.count, n)
 			}
 			data, err = format.Source(bytes.ReplaceAll(data, old, []byte(r.new)))
 			if err != nil {
-				return fmt.Errorf("cannot format %s after secret init rewrite: %w", path, err)
+				return fmt.Errorf("cannot format %s after generated resource rewrite: %w", path, err)
 			}
 			if err := os.WriteFile(path, data, 0644); err != nil {
 				return err
@@ -64,10 +62,8 @@ func fixSecretInit(root string) error {
 	return nil
 }
 
-// secretInitReplacements lists the rewrites for one API scope. Config's
-// document is required, so its selector also becomes optional in forProvider
-// when initProvider supplies it; Hook settings are optional already.
-func secretInitReplacements(scope string) []replacement {
+// generatedResourceReplacements lists the exact generated-source corrections for one API scope.
+func generatedResourceReplacements(scope string) []replacement {
 	selector := "v1.SecretKeySelector"
 	if scope == "namespaced" {
 		selector = "v1.LocalSecretKeySelector"
@@ -87,6 +83,7 @@ func secretInitReplacements(scope string) []replacement {
 			replacements = append(replacements, replacement{kind.file, old, new, 1})
 		}
 	}
+	replacements = append(replacements, virtualKeyListReplacements()...)
 	return replacements
 }
 
@@ -125,4 +122,43 @@ func normalize(body string) string {
 	formatted := string(b)
 	start := strings.Index(formatted, "{\n") + 2
 	return strings.TrimSuffix(formatted[start:], "}\n")
+}
+
+// virtualKeyListReplacements preserves nil (all pools) versus empty (no pools)
+// in both serialization formats. Init conversion returns effective defaults so
+// every Upjet merge path keeps explicit forProvider lists authoritative.
+func virtualKeyListReplacements() []replacement {
+	replacements := []replacement{{"zz_virtualkey_types.go", `json:"allowedPools,omitempty"`, `json:"allowedPools,omitzero"`, 3}}
+	for _, field := range []struct{ source, variable string }{
+		{"Spec.ForProvider", "p"}, {"Spec.InitProvider", "p"}, {"Status.AtProvider", "o"},
+	} {
+		old := field.variable + ", err := json.TFParser.Marshal(tr." + field.source + `)
+ if err != nil {
+  return nil, err
+ }
+ base := map[string]any{}
+ return base, json.TFParser.Unmarshal(` + field.variable + `, &base)`
+		new := field.variable + ", err := json.TFParser.Marshal(tr." + field.source + `)
+ if err != nil {
+  return nil, err
+ }
+ base := map[string]any{}
+ if err := json.TFParser.Unmarshal(` + field.variable + `, &base); err != nil {
+  return nil, err
+ }
+ // An explicit empty list denies every pool; omission permits all pools.
+ if tr.` + field.source + `.AllowedPools != nil && len(tr.` + field.source + `.AllowedPools) == 0 {
+  base["allowed_pools"] = []any{}
+ }
+ return base, nil`
+		if field.source == "Spec.InitProvider" {
+			new = strings.Replace(new, " return base, nil", ` // Init values are defaults; explicit forProvider lists win in every merge path.
+ if tr.Spec.ForProvider.AllowedPools != nil {
+  delete(base, "allowed_pools")
+ }
+ return base, nil`, 1)
+		}
+		replacements = append(replacements, replacement{"zz_virtualkey_terraformed.go", normalize(old), normalize(new), 1})
+	}
+	return replacements
 }

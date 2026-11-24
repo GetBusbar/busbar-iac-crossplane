@@ -31,7 +31,14 @@ func (tr *VirtualKey) GetObservation() (map[string]any, error) {
 		return nil, err
 	}
 	base := map[string]any{}
-	return base, json.TFParser.Unmarshal(o, &base)
+	if err := json.TFParser.Unmarshal(o, &base); err != nil {
+		return nil, err
+	}
+	// An explicit empty list denies every pool; omission permits all pools.
+	if tr.Status.AtProvider.AllowedPools != nil && len(tr.Status.AtProvider.AllowedPools) == 0 {
+		base["allowed_pools"] = []any{}
+	}
+	return base, nil
 }
 
 // SetObservation for this VirtualKey
@@ -58,7 +65,14 @@ func (tr *VirtualKey) GetParameters() (map[string]any, error) {
 		return nil, err
 	}
 	base := map[string]any{}
-	return base, json.TFParser.Unmarshal(p, &base)
+	if err := json.TFParser.Unmarshal(p, &base); err != nil {
+		return nil, err
+	}
+	// An explicit empty list denies every pool; omission permits all pools.
+	if tr.Spec.ForProvider.AllowedPools != nil && len(tr.Spec.ForProvider.AllowedPools) == 0 {
+		base["allowed_pools"] = []any{}
+	}
+	return base, nil
 }
 
 // SetParameters for this VirtualKey
@@ -77,7 +91,18 @@ func (tr *VirtualKey) GetInitParameters() (map[string]any, error) {
 		return nil, err
 	}
 	base := map[string]any{}
-	return base, json.TFParser.Unmarshal(p, &base)
+	if err := json.TFParser.Unmarshal(p, &base); err != nil {
+		return nil, err
+	}
+	// An explicit empty list denies every pool; omission permits all pools.
+	if tr.Spec.InitProvider.AllowedPools != nil && len(tr.Spec.InitProvider.AllowedPools) == 0 {
+		base["allowed_pools"] = []any{}
+	}
+	// Init values are defaults; explicit forProvider lists win in every merge path.
+	if tr.Spec.ForProvider.AllowedPools != nil {
+		delete(base, "allowed_pools")
+	}
+	return base, nil
 }
 
 // GetInitParameters of this VirtualKey
