@@ -29,6 +29,15 @@ func TestParseCredentials(t *testing.T) {
 	}
 }
 
+// Only the Terraform provider's configuration attributes are forwarded; any
+// other key in the credential Secret stays out of the provider block.
+func TestParseCredentialsIgnoresUnknownKeys(t *testing.T) {
+	got, err := parseCredentials([]byte(`{"endpoint":"https://example.test","token":"secret","ca_cert":"CA","proxy_url":"http://proxy.test"}`))
+	if want := map[string]any{"endpoint": "https://example.test", "token": "secret"}; err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("parseCredentials() = %v, %v; want %v", got, err, want)
+	}
+}
+
 func TestParseCredentialsLegacyFalseAndEmptyValues(t *testing.T) {
 	for _, input := range []string{`{"insecure":"false"}`, `{"insecure":"0"}`, `{"insecure":false}`} {
 		got, err := parseCredentials([]byte(input))

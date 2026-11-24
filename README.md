@@ -14,8 +14,8 @@ provider as the runtime engine.
 | Kind         | API group                     | Terraform resource   | Purpose |
 |--------------|-------------------------------|----------------------|---------|
 | `VirtualKey` | `busbar.busbar.crossplane.io` | `busbar_virtual_key` | Pool-scoped governance key; its bearer token is returned once, as a connection secret. |
-| `Hook`       | `busbar.busbar.crossplane.io` | `busbar_hook`        | Prompt/webhook hook attached to the gateway pipeline. |
-| `Config`     | `busbar.busbar.crossplane.io` | `busbar_config`      | Versioned gateway configuration document. |
+| `Hook`       | `busbar.busbar.crossplane.io` | `busbar_hook`        | Routing hook backed by a signed hook plugin installed on the gateway (`module`); the legacy `webhook` and `socket` fields are unsupported since busbar 1.5. |
+| `Config`     | `busbar.busbar.crossplane.io` | `busbar_config`      | The gateway's full configuration document, applied wholesale. A per-gateway singleton: manage at most one; deleting it leaves the applied configuration in place. |
 
 Both the cluster-scoped (`busbar.busbar.crossplane.io`) and namespaced
 (`busbar.busbar.m.crossplane.io`) API groups are generated, following the current
