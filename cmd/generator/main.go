@@ -34,7 +34,7 @@ type replacement struct {
 	count          int
 }
 
-// fixGeneratedResources preserves sensitive-field presence and VirtualKey list
+// fixGeneratedResources preserves sensitive-field presence and list
 // semantics across the upstream generator's Kubernetes and Terraform conversions.
 // Keep this after pipeline.Run and before controller-gen so generated APIs agree.
 func fixGeneratedResources(root string) error {
@@ -74,16 +74,12 @@ func generatedResourceReplacements(scope string) []replacement {
 		{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},
 		{"zz_config_types.go", "spec.forProvider.documentSecretRef is a required parameter", "spec.forProvider.documentSecretRef or spec.initProvider.documentSecretRef is required", 1},
 	}
-	for _, kind := range []struct{ file, ref, attribute string }{
-		{"zz_config_terraformed.go", "DocumentSecretRef", "document"},
-		{"zz_hook_terraformed.go", "SettingsSecretRef", "settings"},
-	} {
-		for _, field := range []string{"ForProvider", "InitProvider"} {
-			old, new := presenceMarker(field, kind.ref, kind.attribute)
-			replacements = append(replacements, replacement{kind.file, old, new, 1})
-		}
+	for _, field := range []string{"ForProvider", "InitProvider"} {
+		old, new := presenceMarker(field, "DocumentSecretRef", "document")
+		replacements = append(replacements, replacement{"zz_config_terraformed.go", old, new, 1})
 	}
-	replacements = append(replacements, virtualKeyListReplacements()...)
+	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "An explicit empty list denies every pool; omission permits all pools.", "")...)
+	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
 	return replacements
 }
 
@@ -124,11 +120,11 @@ func normalize(body string) string {
 	return strings.TrimSuffix(formatted[start:], "}\n")
 }
 
-// virtualKeyListReplacements preserves nil (all pools) versus empty (no pools)
-// in both serialization formats. Init conversion returns effective defaults so
-// every Upjet merge path keeps explicit forProvider lists authoritative.
-func virtualKeyListReplacements() []replacement {
-	replacements := []replacement{{"zz_virtualkey_types.go", `json:"allowedPools,omitempty"`, `json:"allowedPools,omitzero"`, 3}}
+// listReplacements preserves nil versus empty lists in both serialization
+// formats. Init conversion returns effective defaults for every Upjet merge path.
+// Sensitive presence markers share the same conversion rewrite to avoid overlap.
+func listReplacements(kind, goField, jsonField, tfField, comment, secretRef string) []replacement {
+	replacements := []replacement{{"zz_" + kind + "_types.go", `json:"` + jsonField + `,omitempty"`, `json:"` + jsonField + `,omitzero"`, 3}}
 	for _, field := range []struct{ source, variable string }{
 		{"Spec.ForProvider", "p"}, {"Spec.InitProvider", "p"}, {"Status.AtProvider", "o"},
 	} {
@@ -146,19 +142,27 @@ func virtualKeyListReplacements() []replacement {
  if err := json.TFParser.Unmarshal(` + field.variable + `, &base); err != nil {
   return nil, err
  }
- // An explicit empty list denies every pool; omission permits all pools.
- if tr.` + field.source + `.AllowedPools != nil && len(tr.` + field.source + `.AllowedPools) == 0 {
-  base["allowed_pools"] = []any{}
- }
- return base, nil`
+ // ` + comment + `
+ if tr.` + field.source + `.` + goField + ` != nil && len(tr.` + field.source + `.` + goField + `) == 0 {
+  base["` + tfField + `"] = []any{}
+ }`
 		if field.source == "Spec.InitProvider" {
-			new = strings.Replace(new, " return base, nil", ` // Init values are defaults; explicit forProvider lists win in every merge path.
- if tr.Spec.ForProvider.AllowedPools != nil {
-  delete(base, "allowed_pools")
- }
- return base, nil`, 1)
+			new += `
+ // Init values are defaults; explicit forProvider lists win in every merge path.
+ if tr.Spec.ForProvider.` + goField + ` != nil {
+  delete(base, "` + tfField + `")
+ }`
 		}
-		replacements = append(replacements, replacement{"zz_virtualkey_terraformed.go", normalize(old), normalize(new), 1})
+		if secretRef != "" && strings.HasPrefix(field.source, "Spec.") {
+			new += `
+ // Upjet computes ignore_changes before resolving Secret references.
+ // Represent presence only; sensitive resolution replaces this marker.
+ if tr.` + field.source + `.` + secretRef + ` != nil {
+  base["settings"] = ""
+ }`
+		}
+		new += "\n return base, nil"
+		replacements = append(replacements, replacement{"zz_" + kind + "_terraformed.go", normalize(old), normalize(new), 1})
 	}
 	return replacements
 }
