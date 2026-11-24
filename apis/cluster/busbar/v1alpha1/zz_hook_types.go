@@ -41,7 +41,7 @@ type HookInitParameters struct {
 
 	// (List of String) Configured pipeline stages: request, candidate, routing, or response. Omitted or empty selects all four core stages. Reads preserve the configured list.
 	// Configured pipeline stages: request, candidate, routing, or response. Omitted or empty selects all four core stages. Reads preserve the configured list.
-	Phase []*string `json:"phase,omitempty" tf:"phase,omitempty"`
+	Phase []*string `json:"phase,omitzero" tf:"phase,omitempty"`
 
 	// (Number) Ordering priority within a stage. Defaults to 0.
 	// Ordering priority within a stage. Defaults to 0.
@@ -102,7 +102,7 @@ type HookObservation struct {
 
 	// (List of String) Configured pipeline stages: request, candidate, routing, or response. Omitted or empty selects all four core stages. Reads preserve the configured list.
 	// Configured pipeline stages: request, candidate, routing, or response. Omitted or empty selects all four core stages. Reads preserve the configured list.
-	Phase []*string `json:"phase,omitempty" tf:"phase,omitempty"`
+	Phase []*string `json:"phase,omitzero" tf:"phase,omitempty"`
 
 	// (Number) Ordering priority within a stage. Defaults to 0.
 	// Ordering priority within a stage. Defaults to 0.
@@ -164,7 +164,7 @@ type HookParameters struct {
 	// (List of String) Configured pipeline stages: request, candidate, routing, or response. Omitted or empty selects all four core stages. Reads preserve the configured list.
 	// Configured pipeline stages: request, candidate, routing, or response. Omitted or empty selects all four core stages. Reads preserve the configured list.
 	// +kubebuilder:validation:Optional
-	Phase []*string `json:"phase,omitempty" tf:"phase,omitempty"`
+	Phase []*string `json:"phase,omitzero" tf:"phase,omitempty"`
 
 	// (Number) Ordering priority within a stage. Defaults to 0.
 	// Ordering priority within a stage. Defaults to 0.

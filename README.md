@@ -60,6 +60,11 @@ The credential JSON accepts: `endpoint` (required), `token` (required),
 `client_cert_pem`, `client_key_pem`, `ca_cert_pem`, `insecure` (a JSON boolean;
 legacy `"true"`/`"false"` and `"1"`/`"0"` strings are also accepted).
 
+For a cluster-scoped `ProviderConfig` or `ClusterProviderConfig`, set
+`spec.credentials.source: None` to use `BUSBAR_ENDPOINT` and
+`BUSBAR_ADMIN_TOKEN` from the provider process environment. A namespaced
+`ProviderConfig` requires an explicit credential source.
+
 ## Usage
 
 ```bash

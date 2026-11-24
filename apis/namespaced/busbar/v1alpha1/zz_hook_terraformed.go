@@ -31,7 +31,14 @@ func (tr *Hook) GetObservation() (map[string]any, error) {
 		return nil, err
 	}
 	base := map[string]any{}
-	return base, json.TFParser.Unmarshal(o, &base)
+	if err := json.TFParser.Unmarshal(o, &base); err != nil {
+		return nil, err
+	}
+	// Preserve explicitly configured stages, including the empty all-stages list.
+	if tr.Status.AtProvider.Phase != nil && len(tr.Status.AtProvider.Phase) == 0 {
+		base["phase"] = []any{}
+	}
+	return base, nil
 }
 
 // SetObservation for this Hook
@@ -61,6 +68,10 @@ func (tr *Hook) GetParameters() (map[string]any, error) {
 	if err := json.TFParser.Unmarshal(p, &base); err != nil {
 		return nil, err
 	}
+	// Preserve explicitly configured stages, including the empty all-stages list.
+	if tr.Spec.ForProvider.Phase != nil && len(tr.Spec.ForProvider.Phase) == 0 {
+		base["phase"] = []any{}
+	}
 	// Upjet computes ignore_changes before resolving Secret references.
 	// Represent presence only; sensitive resolution replaces this marker.
 	if tr.Spec.ForProvider.SettingsSecretRef != nil {
@@ -87,6 +98,14 @@ func (tr *Hook) GetInitParameters() (map[string]any, error) {
 	base := map[string]any{}
 	if err := json.TFParser.Unmarshal(p, &base); err != nil {
 		return nil, err
+	}
+	// Preserve explicitly configured stages, including the empty all-stages list.
+	if tr.Spec.InitProvider.Phase != nil && len(tr.Spec.InitProvider.Phase) == 0 {
+		base["phase"] = []any{}
+	}
+	// Init values are defaults; explicit forProvider lists win in every merge path.
+	if tr.Spec.ForProvider.Phase != nil {
+		delete(base, "phase")
 	}
 	// Upjet computes ignore_changes before resolving Secret references.
 	// Represent presence only; sensitive resolution replaces this marker.

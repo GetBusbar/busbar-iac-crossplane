@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,6 +39,16 @@ func TerraformSetupBuilder(version, providerSource, providerVersion string) terr
 		pcSpec, err := resolveProviderConfig(ctx, crClient, mg)
 		if err != nil {
 			return terraform.Setup{}, errors.Wrap(err, "cannot resolve provider config")
+		}
+
+		if pcSpec.Credentials.Source == xpv1.CredentialsSourceNone {
+			// Only a cluster-owned config may elect to use the Terraform
+			// provider's process-wide environment defaults without a Secret.
+			if modern, ok := mg.(resource.ModernManaged); ok && modern.GetProviderConfigReference().Kind == namespacedv1beta1.ProviderConfigKind {
+				return ps, errors.New("credential source None requires a cluster-scoped provider configuration")
+			}
+			ps.Configuration = terraform.ProviderConfiguration{}
+			return ps, nil
 		}
 
 		data, err := resource.CommonCredentialExtractor(ctx, pcSpec.Credentials.Source, crClient, pcSpec.Credentials.CommonCredentialSelectors)
