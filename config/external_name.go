@@ -4,6 +4,8 @@ import (
 	"errors"
 
 	"github.com/crossplane/upjet/v2/pkg/config"
+
+	"github.com/GetBusbar/provider-busbar/config/internal/busbar"
 )
 
 // ExternalNameConfigs contains all external name configurations for this
@@ -18,9 +20,9 @@ import (
 //   - busbar_hook: identified by its "name" (there is no separate id
 //     attribute; ImportState passes through name) -> NameAsIdentifier.
 var ExternalNameConfigs = map[string]config.ExternalName{
-	"busbar_virtual_key": config.IdentifierFromProvider,
-	"busbar_config":      config.IdentifierFromProvider,
-	"busbar_hook": config.NewExternalNameFrom(config.NameAsIdentifier,
+	busbar.VirtualKeyResource: config.IdentifierFromProvider,
+	busbar.ConfigResource:     config.IdentifierFromProvider,
+	busbar.HookResource: config.NewExternalNameFrom(config.NameAsIdentifier,
 		config.WithGetExternalNameFn(func(_ config.GetExternalNameFn, state map[string]any) (string, error) {
 			name, ok := state["name"].(string)
 			if !ok || name == "" {

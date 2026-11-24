@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/customresourcesgate"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
+	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
 	tjcontroller "github.com/crossplane/upjet/v2/pkg/controller"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
@@ -169,45 +169,30 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	// --max-reconcile-rate is a process-wide cap, so both scopes share one limiter.
 	globalRateLimiter := ratelimiter.NewGlobal(*maxReconcileRate)
 
-	clusterFeatures := &feature.Flags{}
-	namespacedFeatures := &feature.Flags{}
-	clusterOpts := tjcontroller.Options{
-		Options: xpcontroller.Options{
-			Logger:                  log,
-			GlobalRateLimiter:       globalRateLimiter,
-			PollInterval:            *pollInterval,
-			MaxConcurrentReconciles: *maxReconcileRate,
-			Features:                clusterFeatures,
-			MetricOptions: &xpcontroller.MetricOptions{
-				PollStateMetricInterval: *pollStateMetricInterval,
-				MRMetrics:               metricRecorder,
-				MRStateMetrics:          stateMetrics,
+	setupFn := clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion)
+	newOptions := func(provider *ujconfig.Provider) tjcontroller.Options {
+		flags := &feature.Flags{}
+		return tjcontroller.Options{
+			Options: xpcontroller.Options{
+				Logger:                  log,
+				GlobalRateLimiter:       globalRateLimiter,
+				PollInterval:            *pollInterval,
+				MaxConcurrentReconciles: *maxReconcileRate,
+				Features:                flags,
+				MetricOptions: &xpcontroller.MetricOptions{
+					PollStateMetricInterval: *pollStateMetricInterval,
+					MRMetrics:               metricRecorder,
+					MRStateMetrics:          stateMetrics,
+				},
 			},
-		},
-		Provider:       config.GetProvider(),
-		WorkspaceStore: newWorkspaceStore(log, clusterFeatures),
-		SetupFn:        clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion),
-		StartWebhooks:  *certsDir != "",
+			Provider:       provider,
+			WorkspaceStore: newWorkspaceStore(log, flags),
+			SetupFn:        setupFn,
+			StartWebhooks:  *certsDir != "",
+		}
 	}
-
-	namespacedOpts := tjcontroller.Options{
-		Options: xpcontroller.Options{
-			Logger:                  log,
-			GlobalRateLimiter:       globalRateLimiter,
-			PollInterval:            *pollInterval,
-			MaxConcurrentReconciles: *maxReconcileRate,
-			Features:                namespacedFeatures,
-			MetricOptions: &xpcontroller.MetricOptions{
-				PollStateMetricInterval: *pollStateMetricInterval,
-				MRMetrics:               metricRecorder,
-				MRStateMetrics:          stateMetrics,
-			},
-		},
-		Provider:       config.GetProviderNamespaced(),
-		WorkspaceStore: newWorkspaceStore(log, namespacedFeatures),
-		SetupFn:        clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion),
-		StartWebhooks:  *certsDir != "",
-	}
+	clusterOpts := newOptions(config.GetProvider())
+	namespacedOpts := newOptions(config.GetProviderNamespaced())
 
 	if *enableManagementPolicies {
 		clusterOpts.Features.Enable(features.EnableBetaManagementPolicies)
@@ -229,7 +214,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		clo := xpcontroller.ChangeLogOptions{
 			ChangeLogger: managed.NewGRPCChangeLogger(
 				changelogsv1alpha1.NewChangeLogServiceClient(conn),
-				managed.WithProviderVersion(fmt.Sprintf("provider-busbar:%s", version.Version))),
+				managed.WithProviderVersion("provider-busbar:"+version.Version)),
 		}
 		clusterOpts.ChangeLogOptions = &clo
 		namespacedOpts.ChangeLogOptions = &clo

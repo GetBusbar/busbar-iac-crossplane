@@ -4,24 +4,15 @@ package busbar
 
 import (
 	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
+
+	shared "github.com/GetBusbar/provider-busbar/config/internal/busbar"
 )
 
 // Group is the API group for all busbar managed resources.
-const Group = "busbar"
+const Group = shared.Group
 
 // Configure registers the per-resource overrides (kinds, groups) for the
 // namespaced provider.
 func Configure(p *ujconfig.Provider) {
-	p.AddResourceConfigurator("busbar_virtual_key", func(r *ujconfig.Resource) {
-		r.ShortGroup = Group
-		r.Kind = "VirtualKey"
-	})
-	p.AddResourceConfigurator("busbar_hook", func(r *ujconfig.Resource) {
-		r.ShortGroup = Group
-		r.Kind = "Hook"
-	})
-	p.AddResourceConfigurator("busbar_config", func(r *ujconfig.Resource) {
-		r.ShortGroup = Group
-		r.Kind = "Config"
-	})
+	shared.Configure(p)
 }

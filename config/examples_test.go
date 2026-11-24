@@ -238,7 +238,7 @@ func terraformAttributes(t *testing.T, resource string) map[string]terraformAttr
 			} `json:"resource_schemas"`
 		} `json:"provider_schemas"`
 	}
-	if err := json.Unmarshal([]byte(providerSchema), &schema); err != nil {
+	if err := json.Unmarshal(providerSchema, &schema); err != nil {
 		t.Fatal(err)
 	}
 	for _, provider := range schema.ProviderSchemas {
