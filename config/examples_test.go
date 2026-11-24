@@ -81,7 +81,12 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					if _, ok := properties[key]; !ok {
 						t.Fatalf("example field %q is absent from generated CRD", key)
 					}
-					if attributes[snakeCase(key)].Deprecated {
+					// A Secret reference stands in for its sensitive attribute.
+					attribute, ok := attributes[snakeCase(strings.TrimSuffix(key, "SecretRef"))]
+					if !ok {
+						t.Fatalf("example field %q maps to no Terraform attribute", key)
+					}
+					if attribute.Deprecated {
 						t.Fatalf("example field %q is deprecated by the Terraform provider", key)
 					}
 				}
