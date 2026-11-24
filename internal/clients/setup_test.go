@@ -213,6 +213,77 @@ func TestToSharedPCSpecNil(t *testing.T) {
 	}
 }
 
+func TestSetupLegacyProviderConfigWithoutCredentials(t *testing.T) {
+	pc := &clusterv1beta1.ProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec: clusterv1beta1.ProviderConfigSpec{Credentials: clusterv1beta1.ProviderCredentials{
+			Source: xpv1.CredentialsSourceNone,
+		}},
+	}
+	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", UID: "uid-none-legacy"}}
+	mg.SetProviderConfigReference(&xpv1.Reference{Name: "default"})
+	c := newClient(t, pc)
+	configuration, err := setup(t, c, mg)
+	if err != nil || len(configuration) != 0 {
+		t.Fatalf("setup with source None = %v, %v; want empty configuration and no error", configuration, err)
+	}
+	usages := &clusterv1beta1.ProviderConfigUsageList{}
+	if err := c.List(context.Background(), usages); err != nil {
+		t.Fatal(err)
+	}
+	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != "default" || usages.Items[0].ResourceReference.Name != "key" {
+		t.Fatalf("provider config usages = %#v; want default tracked for key", usages.Items)
+	}
+}
+
+func TestSetupSharedProviderConfigWithoutCredentials(t *testing.T) {
+	pc := &namespacedv1beta1.ClusterProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared"},
+		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
+			Source: xpv1.CredentialsSourceNone,
+		}},
+	}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-none-shared"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
+	c := newClient(t, pc)
+	configuration, err := setup(t, c, mg)
+	if err != nil || len(configuration) != 0 {
+		t.Fatalf("setup with source None = %v, %v; want empty configuration and no error", configuration, err)
+	}
+	usages := &namespacedv1beta1.ProviderConfigUsageList{}
+	if err := c.List(context.Background(), usages, client.InNamespace("team-a")); err != nil {
+		t.Fatal(err)
+	}
+	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != "shared" || usages.Items[0].ProviderConfigReference.Kind != "ClusterProviderConfig" || usages.Items[0].ResourceReference.Name != "key" {
+		t.Fatalf("provider config usages = %#v; want shared tracked for key", usages.Items)
+	}
+}
+
+func TestSetupNamespacedProviderConfigRejectsNoCredentials(t *testing.T) {
+	pc := &namespacedv1beta1.ProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"},
+		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
+			Source: xpv1.CredentialsSourceNone,
+		}},
+	}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-none-local"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
+	if _, err := setup(t, newClient(t, pc), mg); err == nil {
+		t.Fatal("namespace-owned ProviderConfig accepted source None")
+	}
+}
+
+func TestSetupRejectsEmptyCredentialSecret(t *testing.T) {
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "shared"}, Spec: secretCredentials("crossplane-system")}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-empty-secret"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
+	secret := credentialSecret("crossplane-system", "")
+	secret.Data["credentials"] = []byte{}
+	if _, err := setup(t, newClient(t, pc, secret), mg); err == nil {
+		t.Fatal("empty credential Secret accepted")
+	}
+}
+
 func TestSetupReportsUsageTrackingErrors(t *testing.T) {
 	// Without a UID the usage object has no name, so the API rejects it; the
 	// managed resource must not be set up against an untracked config.
