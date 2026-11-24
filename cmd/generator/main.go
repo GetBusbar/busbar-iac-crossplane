@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"go/format"
 	"os"
@@ -47,10 +48,11 @@ func fixSecretInit(root string) error {
 			if err != nil {
 				return err
 			}
-			if n := strings.Count(string(data), r.old); n != r.count {
+			old := []byte(r.old)
+			if n := bytes.Count(data, old); n != r.count {
 				return fmt.Errorf("secret init generator contract changed in %s: expected %d matches, got %d", path, r.count, n)
 			}
-			data, err = format.Source([]byte(strings.ReplaceAll(string(data), r.old, r.new)))
+			data, err = format.Source(bytes.ReplaceAll(data, old, []byte(r.new)))
 			if err != nil {
 				return fmt.Errorf("cannot format %s after secret init rewrite: %w", path, err)
 			}

@@ -7,8 +7,7 @@ import (
 
 	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
 
-	busbarCluster "github.com/GetBusbar/provider-busbar/config/cluster/busbar"
-	busbarNamespaced "github.com/GetBusbar/provider-busbar/config/namespaced/busbar"
+	"github.com/GetBusbar/provider-busbar/config/internal/busbar"
 )
 
 const (
@@ -17,56 +16,40 @@ const (
 )
 
 //go:embed schema.json
-var providerSchema string
+var providerSchema []byte
 
 //go:embed provider-metadata.yaml
-var providerMetadata string
+var providerMetadata []byte
 
 // cliResources lists the framework-backed Terraform resources generated from
 // the published schema and reconciled with the Terraform CLI runtime.
 var cliResources = []string{
-	"busbar_virtual_key$",
-	"busbar_hook$",
-	"busbar_config$",
+	busbar.VirtualKeyResource + "$",
+	busbar.HookResource + "$",
+	busbar.ConfigResource + "$",
 }
 
 // GetProvider returns the cluster-scoped provider configuration.
 func GetProvider() *ujconfig.Provider {
-	pc := ujconfig.NewProvider([]byte(providerSchema), resourcePrefix, modulePath, []byte(providerMetadata),
-		ujconfig.WithRootGroup("busbar.crossplane.io"),
-		// CLI-runtime path: resources are configured by name and generated from
-		// schema.json; the actual terraform-provider-busbar binary is driven at
-		// runtime via the shared Terraform CLI/native runner.
-		ujconfig.WithIncludeList(cliResources),
-		ujconfig.WithFeaturesPackage("internal/features"),
-		ujconfig.WithDefaultResourceOptions(
-			ExternalNameConfigurations(),
-		))
-
-	busbarCluster.Configure(pc)
-
-	pc.ConfigureResources()
-	return pc
+	return newProvider("busbar.crossplane.io")
 }
 
 // GetProviderNamespaced returns the namespaced provider configuration.
 func GetProviderNamespaced() *ujconfig.Provider {
-	pc := ujconfig.NewProvider([]byte(providerSchema), resourcePrefix, modulePath, []byte(providerMetadata),
-		ujconfig.WithRootGroup("busbar.m.crossplane.io"),
-		// CLI-runtime path: resources are configured by name and generated from
-		// schema.json; the actual terraform-provider-busbar binary is driven at
-		// runtime via the shared Terraform CLI/native runner.
+	return newProvider("busbar.m.crossplane.io", ujconfig.WithExampleManifestConfiguration(ujconfig.ExampleManifestConfiguration{
+		ManagedResourceNamespace: "crossplane-system",
+	}))
+}
+
+func newProvider(rootGroup string, scopeOptions ...ujconfig.ProviderOption) *ujconfig.Provider {
+	options := []ujconfig.ProviderOption{
+		ujconfig.WithRootGroup(rootGroup),
 		ujconfig.WithIncludeList(cliResources),
 		ujconfig.WithFeaturesPackage("internal/features"),
-		ujconfig.WithDefaultResourceOptions(
-			ExternalNameConfigurations(),
-		),
-		ujconfig.WithExampleManifestConfiguration(ujconfig.ExampleManifestConfiguration{
-			ManagedResourceNamespace: "crossplane-system",
-		}))
-
-	busbarNamespaced.Configure(pc)
-
+		ujconfig.WithDefaultResourceOptions(ExternalNameConfigurations()),
+	}
+	pc := ujconfig.NewProvider(providerSchema, resourcePrefix, modulePath, providerMetadata, append(options, scopeOptions...)...)
+	busbar.Configure(pc)
 	pc.ConfigureResources()
 	return pc
 }
