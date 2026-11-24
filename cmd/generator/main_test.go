@@ -91,3 +91,40 @@ func TestFixSecretInitReproducesCommittedSources(t *testing.T) {
 		}
 	}
 }
+
+// Generation runs from apis/, while WORK_DIR can point outside the repository.
+// The scraper must consume the same absolute checkout path as source acquisition.
+func TestScraperUsesExportedProviderWorkingDirectory(t *testing.T) {
+	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const checkout = "TERRAFORM_PROVIDER_WORKDIR"
+	const absoluteCheckout = "$(abspath $(WORK_DIR)/$(TERRAFORM_PROVIDER_SOURCE))"
+	exported := false
+	for _, line := range strings.Split(string(makefile), "\n") {
+		if strings.TrimSpace(line) == "export "+checkout+" := "+absoluteCheckout ||
+			strings.TrimSpace(line) == "export "+checkout {
+			exported = true
+		}
+	}
+	if !strings.Contains(string(makefile), checkout+" := "+absoluteCheckout) {
+		t.Fatal("provider checkout must be absolute and derive from WORK_DIR so custom work directories survive the apis/ working directory")
+	}
+	if !exported {
+		t.Fatal("provider checkout must be exported for go:generate environment expansion")
+	}
+	generate, err := os.ReadFile(filepath.Join("..", "..", "apis", "generate.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(generate), "\n") {
+		if strings.HasPrefix(line, "//go:generate ") && strings.Contains(line, "/cmd/scraper ") {
+			if !strings.Contains(line, "-r ${"+checkout+"}/${TERRAFORM_DOCS_PATH}") {
+				t.Fatalf("scraper must read the exported checkout rather than assume .work: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("missing scraper generation directive")
+}
