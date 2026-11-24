@@ -208,8 +208,8 @@ func TestSetupNamespacedErrors(t *testing.T) {
 }
 
 func TestToSharedPCSpecNil(t *testing.T) {
-	if spec, err := toSharedPCSpec(nil); spec != nil || err != nil {
-		t.Fatalf("toSharedPCSpec(nil) = %v, %v; want nil, nil", spec, err)
+	if spec := toSharedPCSpec(nil); spec != nil {
+		t.Fatalf("toSharedPCSpec(nil) = %v; want nil", spec)
 	}
 }
 
