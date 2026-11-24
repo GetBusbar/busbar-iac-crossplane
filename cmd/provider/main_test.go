@@ -117,9 +117,11 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	noConfig := func() (*rest.Config, error) {
-		t.Fatal("API server configuration requested for invalid options")
-		return nil, nil
+	noConfig := func(t *testing.T) func() (*rest.Config, error) {
+		return func() (*rest.Config, error) {
+			t.Fatal("API server configuration requested for invalid options")
+			return nil, nil
+		}
 	}
 	for name, tc := range map[string]struct {
 		args []string
@@ -131,7 +133,7 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 		"zero reconcile rate":    {args: requiredArgs("--max-reconcile-rate=0"), want: "Invalid command-line options: max-reconcile-rate must be greater than zero"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := run(cancelledContext(), tc.args, noConfig, prometheus.NewRegistry())
+			err := run(cancelledContext(), tc.args, noConfig(t), prometheus.NewRegistry())
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("run() error = %v; want it to contain %q", err, tc.want)
 			}

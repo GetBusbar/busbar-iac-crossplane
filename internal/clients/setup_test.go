@@ -193,6 +193,10 @@ func TestSetupNamespacedErrors(t *testing.T) {
 		"missing secret": {mg: ref("ProviderConfig", "default"), objects: []client.Object{
 			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")},
 		}, want: errExtractCredentials},
+		// A Secret source without a reference must fail, not dereference nil.
+		"missing secret reference": {mg: ref("ProviderConfig", "default"), objects: []client.Object{
+			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: xpv1.CredentialsSourceSecret}}},
+		}, want: ""},
 		"invalid credentials": {mg: ref("ProviderConfig", "default"), objects: []client.Object{
 			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")},
 			brokenSecret,
