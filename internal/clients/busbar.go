@@ -78,14 +78,7 @@ func parseCredentials(data []byte) (map[string]any, error) {
 
 func parseCredentialValue(key string, raw json.RawMessage) (any, error) {
 	if key == "insecure" {
-		value, err := parseInsecure(raw)
-		if err != nil {
-			return nil, err
-		}
-		if value == nil {
-			return nil, nil
-		}
-		return *value, nil
+		return parseInsecure(raw)
 	}
 	var value string
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -97,10 +90,12 @@ func parseCredentialValue(key string, raw json.RawMessage) (any, error) {
 	return value, nil
 }
 
-func parseInsecure(raw json.RawMessage) (*bool, error) {
-	var value bool
-	if err := json.Unmarshal(raw, &value); err == nil {
-		return &value, nil
+func parseInsecure(raw json.RawMessage) (any, error) {
+	switch string(raw) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
 	}
 	var legacy string
 	if err := json.Unmarshal(raw, &legacy); err != nil {
@@ -110,27 +105,21 @@ func parseInsecure(raw json.RawMessage) (*bool, error) {
 	case "":
 		return nil, nil
 	case "true", "1":
-		value = true
+		return true, nil
 	case "false", "0":
-		value = false
+		return false, nil
 	default:
 		return nil, errors.New("insecure must be a boolean")
 	}
-	return &value, nil
 }
 
-func toSharedPCSpec(pc *clusterv1beta1.ProviderConfig) (*namespacedv1beta1.ProviderConfigSpec, error) {
+func toSharedPCSpec(pc *clusterv1beta1.ProviderConfig) *namespacedv1beta1.ProviderConfigSpec {
 	if pc == nil {
-		return nil, nil
+		return nil
 	}
-	data, err := json.Marshal(pc.Spec)
-	if err != nil {
-		return nil, err
+	return &namespacedv1beta1.ProviderConfigSpec{
+		Credentials: namespacedv1beta1.ProviderCredentials(*pc.Spec.Credentials.DeepCopy()),
 	}
-
-	var mSpec namespacedv1beta1.ProviderConfigSpec
-	err = json.Unmarshal(data, &mSpec)
-	return &mSpec, err
 }
 
 func resolveProviderConfig(ctx context.Context, crClient client.Client, mg resource.Managed) (*namespacedv1beta1.ProviderConfigSpec, error) {
@@ -159,7 +148,7 @@ func resolveLegacy(ctx context.Context, crClient client.Client, mg resource.Lega
 		return nil, errors.Wrap(err, errTrackUsage)
 	}
 
-	return toSharedPCSpec(pc)
+	return toSharedPCSpec(pc), nil
 }
 
 func resolveModern(ctx context.Context, crClient client.Client, mg resource.ModernManaged) (*namespacedv1beta1.ProviderConfigSpec, error) {
