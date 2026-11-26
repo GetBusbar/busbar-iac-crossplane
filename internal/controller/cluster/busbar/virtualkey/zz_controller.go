@@ -21,8 +21,8 @@ import (
 	"github.com/pkg/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	v1alpha1 "github.com/GetBusbar/provider-busbar/apis/cluster/busbar/v1alpha1"
-	features "github.com/GetBusbar/provider-busbar/internal/features"
+	v1alpha1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	features "github.com/GetBusbar/busbar-iac-crossplane/internal/features"
 )
 
 // SetupGated adds a controller that reconciles VirtualKey managed resources.

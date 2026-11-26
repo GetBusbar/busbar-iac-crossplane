@@ -15,12 +15,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	apisCluster "github.com/GetBusbar/provider-busbar/apis/cluster"
-	clusterbusbar "github.com/GetBusbar/provider-busbar/apis/cluster/busbar/v1alpha1"
-	clusterv1beta1 "github.com/GetBusbar/provider-busbar/apis/cluster/v1beta1"
-	apisNamespaced "github.com/GetBusbar/provider-busbar/apis/namespaced"
-	namespacedbusbar "github.com/GetBusbar/provider-busbar/apis/namespaced/busbar/v1alpha1"
-	namespacedv1beta1 "github.com/GetBusbar/provider-busbar/apis/namespaced/v1beta1"
+	apisCluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster"
+	clusterbusbar "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	clusterv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/v1beta1"
+	apisNamespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced"
+	namespacedbusbar "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
+	namespacedv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
 )
 
 func credentialSecret(namespace, token string) *corev1.Secret {

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	cluster "github.com/GetBusbar/provider-busbar/apis/cluster/busbar/v1alpha1"
-	namespaced "github.com/GetBusbar/provider-busbar/apis/namespaced/busbar/v1alpha1"
+	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
 )
 
 type virtualKeyPools interface {

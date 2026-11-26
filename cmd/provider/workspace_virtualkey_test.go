@@ -13,9 +13,9 @@ import (
 	"github.com/crossplane/upjet/v2/pkg/resource"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 
-	cluster "github.com/GetBusbar/provider-busbar/apis/cluster/busbar/v1alpha1"
-	namespaced "github.com/GetBusbar/provider-busbar/apis/namespaced/busbar/v1alpha1"
-	"github.com/GetBusbar/provider-busbar/config"
+	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
+	"github.com/GetBusbar/busbar-iac-crossplane/config"
 )
 
 // Exercise the runtime's own initProvider merge and final JSON serialization,

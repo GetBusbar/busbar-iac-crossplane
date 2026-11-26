@@ -23,9 +23,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	cluster "github.com/GetBusbar/provider-busbar/apis/cluster/busbar/v1alpha1"
-	namespaced "github.com/GetBusbar/provider-busbar/apis/namespaced/busbar/v1alpha1"
-	"github.com/GetBusbar/provider-busbar/config"
+	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
+	"github.com/GetBusbar/busbar-iac-crossplane/config"
 )
 
 func TestWorkspaceManagementPolicies(t *testing.T) {

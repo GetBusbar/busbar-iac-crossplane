@@ -12,8 +12,8 @@ import (
 
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 
-	clusterv1beta1 "github.com/GetBusbar/provider-busbar/apis/cluster/v1beta1"
-	namespacedv1beta1 "github.com/GetBusbar/provider-busbar/apis/namespaced/v1beta1"
+	clusterv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/v1beta1"
+	namespacedv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
 )
 
 const (
