@@ -15,8 +15,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/GetBusbar/provider-busbar/apis/cluster/v1beta1"
-	"github.com/GetBusbar/provider-busbar/internal/testutil"
+	"github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/v1beta1"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/testutil"
 )
 
 func newManager(t *testing.T, logged *[]string) ctrl.Manager {

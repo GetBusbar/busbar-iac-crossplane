@@ -9,10 +9,10 @@ import (
 
 	"github.com/crossplane/upjet/v2/pkg/controller"
 
-	config "github.com/GetBusbar/provider-busbar/internal/controller/namespaced/busbar/config"
-	hook "github.com/GetBusbar/provider-busbar/internal/controller/namespaced/busbar/hook"
-	virtualkey "github.com/GetBusbar/provider-busbar/internal/controller/namespaced/busbar/virtualkey"
-	providerconfig "github.com/GetBusbar/provider-busbar/internal/controller/namespaced/providerconfig"
+	config "github.com/GetBusbar/busbar-iac-crossplane/internal/controller/namespaced/busbar/config"
+	hook "github.com/GetBusbar/busbar-iac-crossplane/internal/controller/namespaced/busbar/hook"
+	virtualkey "github.com/GetBusbar/busbar-iac-crossplane/internal/controller/namespaced/busbar/virtualkey"
+	providerconfig "github.com/GetBusbar/busbar-iac-crossplane/internal/controller/namespaced/providerconfig"
 )
 
 // Setup creates all controllers with the supplied logger and adds them to
