@@ -10,7 +10,7 @@ import (
 
 	"github.com/crossplane/upjet/v2/pkg/pipeline"
 
-	"github.com/GetBusbar/provider-busbar/config"
+	"github.com/GetBusbar/busbar-iac-crossplane/config"
 )
 
 func main() {

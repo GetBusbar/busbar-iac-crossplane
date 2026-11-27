@@ -7,12 +7,12 @@ import (
 
 	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
 
-	"github.com/GetBusbar/provider-busbar/config/internal/busbar"
+	"github.com/GetBusbar/busbar-iac-crossplane/config/internal/busbar"
 )
 
 const (
 	resourcePrefix = "busbar"
-	modulePath     = "github.com/GetBusbar/provider-busbar"
+	modulePath     = "github.com/GetBusbar/busbar-iac-crossplane"
 )
 
 //go:embed schema.json

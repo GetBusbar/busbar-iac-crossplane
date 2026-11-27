@@ -35,14 +35,14 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	apisCluster "github.com/GetBusbar/provider-busbar/apis/cluster"
-	apisNamespaced "github.com/GetBusbar/provider-busbar/apis/namespaced"
-	"github.com/GetBusbar/provider-busbar/config"
-	"github.com/GetBusbar/provider-busbar/internal/clients"
-	controllerCluster "github.com/GetBusbar/provider-busbar/internal/controller/cluster"
-	controllerNamespaced "github.com/GetBusbar/provider-busbar/internal/controller/namespaced"
-	"github.com/GetBusbar/provider-busbar/internal/features"
-	"github.com/GetBusbar/provider-busbar/internal/version"
+	apisCluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster"
+	apisNamespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced"
+	"github.com/GetBusbar/busbar-iac-crossplane/config"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
+	controllerCluster "github.com/GetBusbar/busbar-iac-crossplane/internal/controller/cluster"
+	controllerNamespaced "github.com/GetBusbar/busbar-iac-crossplane/internal/controller/namespaced"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/features"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/version"
 )
 
 const (

@@ -1,4 +1,4 @@
-module github.com/GetBusbar/provider-busbar
+module github.com/GetBusbar/busbar-iac-crossplane
 
 go 1.26.11
 

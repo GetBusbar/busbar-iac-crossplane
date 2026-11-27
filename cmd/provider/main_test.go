@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetBusbar/provider-busbar/internal/testutil"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/testutil"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
