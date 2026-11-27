@@ -15,7 +15,7 @@ TERRAFORM_VERSION_VALID := $(shell [ "$(TERRAFORM_VERSION)" = "`printf "$(TERRAF
 # compile the exact upstream source revision below; no registry release is needed.
 # The generation pipeline reads its actual schema (config/schema.json).
 export TERRAFORM_PROVIDER_SOURCE ?= getbusbar/busbar
-export TERRAFORM_PROVIDER_REPO ?= https://github.com/GetBusbar/busbar-iac-terraform
+export TERRAFORM_PROVIDER_REPO ?= https://github.com/GetBusbar/terraform-provider-busbar
 export TERRAFORM_PROVIDER_REF ?= 2bf37cc3e31256a8028c5ae94aca13abc0dce37f
 export TERRAFORM_PROVIDER_GO_VERSION ?= 1.27.4
 export TERRAFORM_PROVIDER_VERSION ?= 0.1.0

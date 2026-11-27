@@ -2,7 +2,7 @@
 
 A [Crossplane](https://crossplane.io) provider for **busbar**, the LLM gateway
 admin API, generated with [Upjet](https://github.com/crossplane/upjet) from the
-[`getbusbar/busbar`](https://github.com/GetBusbar/busbar-iac-terraform)
+[`getbusbar/busbar`](https://github.com/GetBusbar/terraform-provider-busbar)
 Terraform provider (`terraform-plugin-framework`, protocol 6).
 
 It manages busbar governance objects as Kubernetes custom resources and
