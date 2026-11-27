@@ -17,9 +17,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
-	cluster "github.com/GetBusbar/provider-busbar/apis/cluster/busbar/v1alpha1"
-	namespaced "github.com/GetBusbar/provider-busbar/apis/namespaced/busbar/v1alpha1"
-	"github.com/GetBusbar/provider-busbar/config"
+	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
+	"github.com/GetBusbar/busbar-iac-crossplane/config"
 )
 
 // An explicit empty phase list selects all stages and must override a narrower

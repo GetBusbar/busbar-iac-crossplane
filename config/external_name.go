@@ -5,7 +5,7 @@ import (
 
 	"github.com/crossplane/upjet/v2/pkg/config"
 
-	"github.com/GetBusbar/provider-busbar/config/internal/busbar"
+	"github.com/GetBusbar/busbar-iac-crossplane/config/internal/busbar"
 )
 
 // ExternalNameConfigs contains all external name configurations for this
