@@ -37,3 +37,14 @@ go-check:
     - mkdir -p $CI_BUILDS_DIR/go-tool && tar -C $CI_BUILDS_DIR/go-tool -xzf $CI_BUILDS_DIR/go.tgz && rm $CI_BUILDS_DIR/go.tgz
     - export PATH=$CI_BUILDS_DIR/go-tool/go/bin:$PATH GOTOOLCHAIN=local GOPATH=$CI_BUILDS_DIR/go-path GOCACHE=$CI_BUILDS_DIR/go-build
     - go version
+
+# cluster/test/setup.sh against a fake kubectl (std-only Rust tests; no cluster needed).
+ci-checks:
+  stage: check
+  tags: [native]
+  variables:
+    BUSBAR_JOB_SIZE: S
+    RUSTUP_TOOLCHAIN: 1.98.0 # the native host's preinstalled toolchain
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
+  script:
+    - cargo test --locked --manifest-path tools/ci-checks/Cargo.toml
