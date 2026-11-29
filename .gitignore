@@ -10,3 +10,5 @@ cover.out
 .vscode/
 .idea/
 
+/tools/ci-checks/target
+/.cargo-home
