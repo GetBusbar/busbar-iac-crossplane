@@ -26,8 +26,8 @@ func TestWorkspaceVirtualKeyPools(t *testing.T) {
 		factory  func() resource.Terraformed
 		provider *ujconfig.Provider
 	}{
-		{"cluster", func() resource.Terraformed { return &cluster.VirtualKey{} }, config.GetProvider()},
-		{"namespaced", func() resource.Terraformed { return &namespaced.VirtualKey{} }, config.GetProviderNamespaced()},
+		{testScopeCluster, func() resource.Terraformed { return &cluster.VirtualKey{} }, config.GetProvider()},
+		{testScopeNamespaced, func() resource.Terraformed { return &namespaced.VirtualKey{} }, config.GetProviderNamespaced()},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -50,7 +50,7 @@ func TestWorkspaceVirtualKeyPools(t *testing.T) {
 					flags := &feature.Flags{}
 					flags.Enable(feature.EnableBetaManagementPolicies)
 					dir := t.TempDir()
-					setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: "0.1.0"}, Configuration: map[string]any{}}
+					setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
 					producer, err := terraform.NewFileProducer(context.Background(), newConfigSecretReader(t, ""), dir, managed, setup, scope.provider.Resources["busbar_virtual_key"], terraform.WithFileProducerFeatures(flags))
 					if err != nil {
 						t.Fatal(err)

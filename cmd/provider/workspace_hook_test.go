@@ -25,7 +25,7 @@ import (
 // An explicit empty phase list selects all stages and must override a narrower
 // initProvider list when the runtime produces Terraform configuration.
 func TestWorkspaceHookEmptyPhase(t *testing.T) {
-	for _, scope := range []string{"cluster", "namespaced"} {
+	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
 		for _, tc := range []struct {
 			name, forFields, initFields string
 			initOnly                    bool
@@ -36,7 +36,7 @@ func TestWorkspaceHookEmptyPhase(t *testing.T) {
 			t.Run(scope+"/"+tc.name, func(t *testing.T) {
 				var managed resource.Terraformed = &cluster.Hook{}
 				provider := config.GetProvider()
-				if scope == "namespaced" {
+				if scope == testScopeNamespaced {
 					managed = &namespaced.Hook{}
 					provider = config.GetProviderNamespaced()
 				}
@@ -73,7 +73,7 @@ func TestWorkspaceHookEmptyPhase(t *testing.T) {
 				flags := &feature.Flags{}
 				flags.Enable(feature.EnableBetaManagementPolicies)
 				dir := t.TempDir()
-				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: "0.1.0"}, Configuration: map[string]any{}}
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
 				producer, err := terraform.NewFileProducer(context.Background(), newConfigSecretReader(t, ""), dir, managed, setup, provider.Resources["busbar_hook"], terraform.WithFileProducerFeatures(flags))
 				if err != nil {
 					t.Fatal(err)
@@ -118,14 +118,14 @@ func TestWorkspaceHookEmptyPhase(t *testing.T) {
 func TestWorkspaceHookSettingsSecretReferences(t *testing.T) {
 	settings := `{"threshold":1}`
 	kind, module := "gate", "pii-redactor"
-	for _, scope := range []string{"cluster", "namespaced"} {
-		for _, mode := range []string{"for-provider", "init-only"} {
+	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
+		for _, mode := range []string{testForProvider, "init-only"} {
 			t.Run(scope+"/"+mode, func(t *testing.T) {
-				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: "gateway-config-document", Namespace: "default"}, Key: "document"}
+				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: "gateway-config-document", Namespace: testDefault}, Key: "document"}
 				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: "gateway-config-document"}, Key: "document"}
 				var managed resource.Terraformed
 				provider := config.GetProvider()
-				if scope == "cluster" {
+				if scope == testScopeCluster {
 					object := &cluster.Hook{Spec: cluster.HookSpec{ForProvider: cluster.HookParameters{Kind: &kind, Module: &module}}}
 					if mode == "init-only" {
 						object.Spec.InitProvider.SettingsSecretRef = &clusterRef
@@ -134,7 +134,7 @@ func TestWorkspaceHookSettingsSecretReferences(t *testing.T) {
 					}
 					managed = object
 				} else {
-					object := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}, Spec: namespaced.HookSpec{ForProvider: namespaced.HookParameters{Kind: &kind, Module: &module}}}
+					object := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: testDefault}, Spec: namespaced.HookSpec{ForProvider: namespaced.HookParameters{Kind: &kind, Module: &module}}}
 					if mode == "init-only" {
 						object.Spec.InitProvider.SettingsSecretRef = &localRef
 					} else {
@@ -159,7 +159,7 @@ func TestWorkspaceHookSettingsSecretReferences(t *testing.T) {
 					}
 				})
 				reader := newConfigSecretReader(t, settings)
-				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: "0.1.0"}, Configuration: map[string]any{}}
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
 				if _, err := store.Workspace(context.Background(), reader, managed, setup, provider.Resources["busbar_hook"]); err != nil {
 					t.Fatal(err)
 				}

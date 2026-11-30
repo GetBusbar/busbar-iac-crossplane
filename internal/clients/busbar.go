@@ -26,6 +26,9 @@ const (
 	errNamespacedCredentials = "credentials of a namespaced ProviderConfig must set endpoint and token"
 )
 
+// keyEndpoint is the credentials key that names the Busbar API endpoint.
+const keyEndpoint = "endpoint"
+
 // TerraformSetupBuilder returns a function that builds Terraform provider setup configuration.
 func TerraformSetupBuilder(version, providerSource, providerVersion string) terraform.SetupFn {
 	return func(ctx context.Context, crClient client.Client, mg resource.Managed) (terraform.Setup, error) {
@@ -63,7 +66,7 @@ func TerraformSetupBuilder(version, providerSource, providerVersion string) terr
 		if err != nil {
 			return ps, err
 		}
-		if namespaceOwned && (configuration["endpoint"] == nil || configuration["token"] == nil) {
+		if namespaceOwned && (configuration[keyEndpoint] == nil || configuration["token"] == nil) {
 			return ps, errors.New(errNamespacedCredentials)
 		}
 		ps.Configuration = configuration
@@ -79,7 +82,7 @@ func parseCredentials(data []byte) (map[string]any, error) {
 		return nil, errors.New(errUnmarshalCredentials)
 	}
 	configuration := map[string]any{}
-	for _, key := range []string{"endpoint", "token", "client_cert_pem", "client_key_pem", "ca_cert_pem", "insecure"} {
+	for _, key := range []string{keyEndpoint, "token", "client_cert_pem", "client_key_pem", "ca_cert_pem", "insecure"} {
 		raw, ok := creds[key]
 		if !ok || string(raw) == "null" {
 			continue

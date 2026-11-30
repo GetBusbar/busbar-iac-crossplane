@@ -11,21 +11,18 @@ import (
 	"time"
 )
 
-// RunInSubprocess runs the named test in a fresh process. Callers must return
-// when it returns false; true means the caller is running in the child process.
+// RunInSubprocess runs the named test in a fresh process of this same test binary (os.Args[0], which go test
+// starts by its absolute path). Callers must return when it returns false; true means the caller is running in the
+// child process.
 func RunInSubprocess(t *testing.T) bool {
 	t.Helper()
 	const sentinel = "PROVIDER_BUSBAR_TEST_SUBPROCESS"
 	if os.Getenv(sentinel) == t.Name() {
 		return true
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, sentinel+"=") {
 			cmd.Env = append(cmd.Env, entry)

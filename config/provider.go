@@ -42,13 +42,15 @@ func GetProviderNamespaced() *ujconfig.Provider {
 }
 
 func newProvider(rootGroup string, scopeOptions ...ujconfig.ProviderOption) *ujconfig.Provider {
-	options := []ujconfig.ProviderOption{
+	options := make([]ujconfig.ProviderOption, 0, 4+len(scopeOptions))
+	options = append(options,
 		ujconfig.WithRootGroup(rootGroup),
 		ujconfig.WithIncludeList(cliResources),
 		ujconfig.WithFeaturesPackage("internal/features"),
 		ujconfig.WithDefaultResourceOptions(ExternalNameConfigurations()),
-	}
-	pc := ujconfig.NewProvider(providerSchema, resourcePrefix, modulePath, providerMetadata, append(options, scopeOptions...)...)
+	)
+	options = append(options, scopeOptions...)
+	pc := ujconfig.NewProvider(providerSchema, resourcePrefix, modulePath, providerMetadata, options...)
 	busbar.Configure(pc)
 	pc.ConfigureResources()
 	return pc

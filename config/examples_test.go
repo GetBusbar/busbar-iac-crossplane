@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,8 +17,8 @@ import (
 )
 
 func TestExamplesMatchProviderContract(t *testing.T) {
-	for _, scope := range []string{"cluster", "namespaced"} {
-		for _, name := range []string{"config", "hook", "virtualkey"} {
+	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
+		for _, name := range []string{testConfig, "hook", "virtualkey"} {
 			t.Run(scope+"/"+name, func(t *testing.T) {
 				data, err := os.ReadFile(filepath.Join("..", "examples", scope, "busbar", name+".yaml"))
 				if err != nil {
@@ -44,7 +45,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 				decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
 				for {
 					var item example
-					if err := decoder.Decode(&item); err == io.EOF {
+					if err := decoder.Decode(&item); errors.Is(err, io.EOF) {
 						break
 					} else if err != nil {
 						t.Fatal(err)
@@ -56,10 +57,10 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					}
 				}
 				group := "busbar.busbar.crossplane.io"
-				if scope == "namespaced" {
+				if scope == testScopeNamespaced {
 					group = "busbar.busbar.m.crossplane.io"
 				}
-				plural := map[string]string{"config": "configs", "hook": "hooks", "virtualkey": "virtualkeys"}[name]
+				plural := map[string]string{testConfig: "configs", "hook": "hooks", "virtualkey": "virtualkeys"}[name]
 				crdData, err := os.ReadFile(filepath.Join("..", "package", "crds", group+"_"+plural+".yaml"))
 				if err != nil {
 					t.Fatal(err)
@@ -76,7 +77,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					t.Fatalf("example is %s %s; want %s/%s %s", object.APIVersion, object.Kind, crd.Spec.Group, crd.Spec.Versions[0].Name, crd.Spec.Names.Kind)
 				}
 				properties := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["forProvider"].Properties
-				attributes := terraformAttributes(t, "busbar_"+map[string]string{"config": "config", "hook": "hook", "virtualkey": "virtual_key"}[name])
+				attributes := terraformAttributes(t, "busbar_"+map[string]string{testConfig: testConfig, "hook": "hook", "virtualkey": "virtual_key"}[name])
 				for key := range object.Spec.ForProvider {
 					if _, ok := properties[key]; !ok {
 						t.Fatalf("example field %q is absent from generated CRD", key)
@@ -91,12 +92,12 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					}
 				}
 
-				if scope == "namespaced" && object.Spec.ProviderConfigRef.Kind != "ClusterProviderConfig" {
+				if scope == testScopeNamespaced && object.Spec.ProviderConfigRef.Kind != "ClusterProviderConfig" {
 					t.Fatal("namespaced example needs explicit provider config kind")
 				}
 				fields := object.Spec.ForProvider
 				switch name {
-				case "config":
+				case testConfig:
 					ref, ok := fields["documentSecretRef"].(map[string]any)
 					if !ok {
 						t.Fatal("missing config documentSecretRef")
@@ -107,7 +108,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 						}
 					}
 					namespace := object.Metadata.Namespace
-					if scope == "cluster" {
+					if scope == testScopeCluster {
 						namespace, ok = ref["namespace"].(string)
 						if !ok || namespace == "" {
 							t.Fatal("cluster selector needs namespace")
@@ -115,7 +116,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					} else if _, ok := ref["namespace"]; ok {
 						t.Fatal("namespaced selector must be local")
 					}
-					secretName, ok := ref["name"].(string)
+					secretName, ok := ref[testFieldName].(string)
 					if !ok || secretName == "" {
 						t.Fatal("selector needs name")
 					}
@@ -136,16 +137,16 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					if err := json.Unmarshal([]byte(document), &body); err != nil {
 						t.Fatal(err)
 					}
-					if _, ok := body["config"].(map[string]any); !ok {
+					if _, ok := body[testConfig].(map[string]any); !ok {
 						t.Fatal("missing config write model")
 					}
 				case "virtualkey":
 					// The bearer token is returned only at creation, as a connection detail.
 					ref := object.Spec.WriteConnectionSecretToRef
-					if ref["name"] == nil || ref["name"] == "" {
+					if ref[testFieldName] == nil || ref[testFieldName] == "" {
 						t.Fatal("virtual key example must write its one-time token to a connection secret")
 					}
-					if _, ok := ref["namespace"]; ok != (scope == "cluster") {
+					if _, ok := ref["namespace"]; ok != (scope == testScopeCluster) {
 						t.Fatal("only cluster-scoped connection secret references carry a namespace")
 					}
 				case "hook":
@@ -157,7 +158,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 							t.Fatalf("retired hook field %q", retired)
 						}
 					}
-					if _, ok := fields["name"]; ok {
+					if _, ok := fields[testFieldName]; ok {
 						t.Fatal("hook name belongs in external-name annotation or metadata.name")
 					}
 				}
