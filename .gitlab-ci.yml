@@ -1,7 +1,10 @@
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    # Every dev commit keeps its result: a newer push never cancels a dev pipeline (merge request pipelines still are).
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      auto_cancel:
+        on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "web"'
 
 stages: [check]
@@ -13,42 +16,40 @@ default:
 
 variables:
   BUSBAR_POOL_SUFFIX: ""   # default for MRs and before the protected group variable exists; the protected group variable (infra gitlab/ pool_suffix.tf) overrides it on protected refs
-  # Same shape as the plugin `ci` pods (2 CPU / 6Gi): an 8Gi request never fits beside them on a Mac, so
-  # Kueue (BestEffortFIFO) admitted every smaller pod first and go-check waited out its 1h timeout.
-  GOFLAGS: "-p=4"
   GIT_DEPTH: "1"
 
+# The Mac host carries no Go: scripts/ci-go-setup.sh installs the sha256-pinned darwin-arm64 toolchain go.mod names and
+# the golangci-lint the Makefile pins, with every Go cache in the job's build dir outside the checkout.
+.go-setup:
+  before_script:
+    - . scripts/ci-go-setup.sh
+
+# Generated code (apis/, examples-generated/, config/ schema) is not regenerated here: `make generate` needs the build
+# submodule and a terraform provider schema fetch, which this job does not have. go build/vet/test prove it compiles.
 go-check:
-  variables:
-    BUSBAR_JOB_SIZE: M # native compile job: honest host RAM admission charge
   extends: .go-setup
   stage: check
+  variables:
+    BUSBAR_JOB_SIZE: M # native compile job: honest host RAM admission charge
+    GOFLAGS: "-p=4" # four packages at a time, inside M
   script:
-    - go version
     - test -z "$(gofmt -s -l .)" || { gofmt -s -l .; exit 1; }
     - go build ./...
     - go vet ./...
+    - golangci-lint run ./...
     - go test ./...
-# The Mac host carries no Go: the sha256-pinned (go.dev) darwin-arm64 toolchain go.mod names, and every Go cache, in the
-# job's build dir outside the checkout (gofmt and ./... never walk them); the runner removes it after the job.
-.go-setup:
-  before_script:
-    - curl -fsSL --retry 3 -o $CI_BUILDS_DIR/go.tgz https://go.dev/dl/go1.26.11.darwin-arm64.tar.gz
-    - echo "e3a42e67a7a8acf450ebada2b074c7ca863000ca514907b7185b45e8f5cdff57  $CI_BUILDS_DIR/go.tgz" | shasum -a 256 -c -
-    - mkdir -p $CI_BUILDS_DIR/go-tool && tar -C $CI_BUILDS_DIR/go-tool -xzf $CI_BUILDS_DIR/go.tgz && rm $CI_BUILDS_DIR/go.tgz
-    - export PATH=$CI_BUILDS_DIR/go-tool/go/bin:$PATH GOTOOLCHAIN=local GOPATH=$CI_BUILDS_DIR/go-path GOCACHE=$CI_BUILDS_DIR/go-build
-    - go version
 
-# cluster/test/setup.sh against a fake kubectl (std-only Rust tests; no cluster needed).
+# cluster/test/setup.sh against a fake kubectl (std-only Rust tests; no cluster needed). Run from the crate so its
+# rust-toolchain.toml selects the toolchain.
 ci-checks:
   stage: check
   tags: ["native${BUSBAR_POOL_SUFFIX}"]
   variables:
     BUSBAR_JOB_SIZE: S
-    RUSTUP_TOOLCHAIN: 1.98.0 # the native host's preinstalled toolchain
     CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   script:
-    - cargo test --locked --manifest-path tools/ci-checks/Cargo.toml
+    - cd tools/ci-checks
+    - cargo test --locked
 
 # Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
 # an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
