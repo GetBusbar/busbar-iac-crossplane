@@ -1,4 +1,4 @@
-//! Shape checks on .gitlab-ci.yml (YAML audit B-SMALL, F255-F261): what the merge gate runs and where its pins live.
+//! Shape checks on .gitlab-ci.yml (YAML audit B-SMALL, F253-F261): what the merge gate runs and where its pins live.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,18 @@ fn read(path: &str) -> String {
 }
 
 #[test]
+fn golangci_lint_runs_with_the_repo_config() {
+    // F253: .golangci.yml (gosec, errcheck, errorlint, noctx ...) is enforced on every merge request.
+    assert!(
+        ci().contains("golangci-lint run"),
+        "go-check does not run golangci-lint"
+    );
+}
+
+#[test]
 fn go_setup_lives_in_a_script_that_reads_go_mod() {
-    // F257: the toolchain version comes from go.mod, with its sha256 pin kept in one script, not hand-copied into the YAML.
+    // F257: the toolchain version comes from go.mod and the lint version from the Makefile, with their sha256 pins
+    // kept in one script, not hand-copied into the YAML.
     let ci = ci();
     assert!(
         !ci.contains("go.dev/dl/"),
@@ -27,6 +37,10 @@ fn go_setup_lives_in_a_script_that_reads_go_mod() {
     assert!(
         setup.contains("go.mod"),
         "scripts/ci-go-setup.sh does not read go.mod"
+    );
+    assert!(
+        setup.contains("GOLANGCILINT_VERSION"),
+        "scripts/ci-go-setup.sh does not read the Makefile lint pin"
     );
 }
 
