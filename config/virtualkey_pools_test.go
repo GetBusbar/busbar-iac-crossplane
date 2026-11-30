@@ -18,8 +18,8 @@ type virtualKeyPools interface {
 }
 
 var virtualKeyPoolFactories = map[string]func() virtualKeyPools{
-	"cluster":    func() virtualKeyPools { return &cluster.VirtualKey{} },
-	"namespaced": func() virtualKeyPools { return &namespaced.VirtualKey{} },
+	testScopeCluster:    func() virtualKeyPools { return &cluster.VirtualKey{} },
+	testScopeNamespaced: func() virtualKeyPools { return &namespaced.VirtualKey{} },
 }
 
 func decodeVirtualKeyPools(t *testing.T, factory func() virtualKeyPools, fixture string) virtualKeyPools {

@@ -38,9 +38,9 @@ func TestCrossplaneCertsDir(t *testing.T) {
 	}{
 		{env: map[string]string{}, want: "/tls/server"},
 		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook"}, want: "/webhook"},
-		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook", tlsServerCertDirEnvVar: "/server"}, want: "/server"},
-		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook", tlsServerCertDirEnvVar: "/server", certsDirEnvVar: "/certs"}, want: "/certs"},
-		{env: map[string]string{certsDirEnvVar: "", tlsServerCertDirEnvVar: "/server"}, want: "/server"},
+		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook", tlsServerCertDirEnvVar: testServerPath}, want: testServerPath},
+		{env: map[string]string{webhookTLSCertDirEnvVar: "/webhook", tlsServerCertDirEnvVar: testServerPath, certsDirEnvVar: "/certs"}, want: "/certs"},
+		{env: map[string]string{certsDirEnvVar: "", tlsServerCertDirEnvVar: testServerPath}, want: testServerPath},
 	} {
 		if got := crossplaneCertsDir("/tls/server", func(name string) string { return tc.env[name] }); got != tc.want {
 			t.Fatalf("crossplaneCertsDir(%v) = %q; want %q", tc.env, got, tc.want)

@@ -8,30 +8,30 @@ import (
 
 func TestHookExternalName(t *testing.T) {
 	e := ExternalNameConfigs["busbar_hook"]
-	got, err := e.GetExternalNameFn(map[string]any{"name": "redactor"})
+	got, err := e.GetExternalNameFn(map[string]any{testFieldName: "redactor"})
 	if err != nil || got != "redactor" {
 		t.Fatalf("hook identity = %q, %v", got, err)
 	}
-	for _, state := range []map[string]any{{}, {"name": nil}, {"name": true}, {"name": ""}} {
+	for _, state := range []map[string]any{{}, {testFieldName: nil}, {testFieldName: true}, {testFieldName: ""}} {
 		if _, err := e.GetExternalNameFn(state); err == nil {
 			t.Fatal("invalid hook identity accepted")
 		}
 	}
 	args := map[string]any{}
 	e.SetIdentifierArgumentFn(args, "redactor")
-	if args["name"] != "redactor" {
+	if args[testFieldName] != "redactor" {
 		t.Fatal("hook name not configured")
 	}
 }
 
 func TestProvidersApplyExternalNames(t *testing.T) {
-	for name, p := range map[string]*ujconfig.Provider{"cluster": GetProvider(), "namespaced": GetProviderNamespaced()} {
+	for name, p := range map[string]*ujconfig.Provider{testScopeCluster: GetProvider(), testScopeNamespaced: GetProviderNamespaced()} {
 		t.Run(name, func(t *testing.T) {
 			hook := p.Resources["busbar_hook"].ExternalName
 			if hook.GetExternalNameFn == nil {
 				t.Fatal("hook external name not configured")
 			}
-			if got, err := hook.GetExternalNameFn(map[string]any{"name": "redactor"}); err != nil || got != "redactor" {
+			if got, err := hook.GetExternalNameFn(map[string]any{testFieldName: "redactor"}); err != nil || got != "redactor" {
 				t.Fatalf("hook identity = %q, %v; want the hook name", got, err)
 			}
 			// Server-assigned identities must not be initialised from metadata.name.

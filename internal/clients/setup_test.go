@@ -53,7 +53,7 @@ func newClient(t *testing.T, objects ...client.Object) client.Client {
 	mapper := meta.NewDefaultRESTMapper(nil)
 	for gvk := range scheme.AllKnownTypes() {
 		scope := meta.RESTScopeNamespace
-		if gvk.Group == "busbar.crossplane.io" || gvk.Group == "busbar.busbar.crossplane.io" || gvk.Kind == "ClusterProviderConfig" || gvk.Kind == "ClusterProviderConfigList" {
+		if gvk.Group == "busbar.crossplane.io" || gvk.Group == "busbar.busbar.crossplane.io" || gvk.Kind == testClusterProviderConfig || gvk.Kind == "ClusterProviderConfigList" {
 			scope = meta.RESTScopeRoot
 		}
 		mapper.Add(gvk, scope)
@@ -87,34 +87,34 @@ func setup(t *testing.T, c client.Client, mg resource.Managed) (map[string]any, 
 func TestSetupClusterScopedProviderConfig(t *testing.T) {
 	spec := secretCredentials("crossplane-system")
 	pc := &clusterv1beta1.ProviderConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: testDefault},
 		Spec: clusterv1beta1.ProviderConfigSpec{Credentials: clusterv1beta1.ProviderCredentials{
 			Source:                    spec.Credentials.Source,
 			CommonCredentialSelectors: spec.Credentials.CommonCredentialSelectors,
 		}},
 	}
-	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", UID: "uid-1"}}
-	mg.SetProviderConfigReference(&xpv1.Reference{Name: "default"})
+	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "uid-1"}}
+	mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
 	c := newClient(t, pc, credentialSecret("crossplane-system", "admin"))
 
 	got, err := setup(t, c, mg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]any{"endpoint": "https://busbar.test", "token": "admin"}; !reflect.DeepEqual(got, want) {
+	if want := map[string]any{keyEndpoint: "https://busbar.test", "token": "admin"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("configuration = %v; want %v", got, want)
 	}
 	usages := &clusterv1beta1.ProviderConfigUsageList{}
 	if err := c.List(context.Background(), usages); err != nil {
 		t.Fatal(err)
 	}
-	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != "default" || usages.Items[0].ResourceReference.Name != "key" {
+	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != testDefault || usages.Items[0].ResourceReference.Name != testKey {
 		t.Fatalf("provider config usages = %#v; want one usage of default by key", usages.Items)
 	}
 }
 
 func TestSetupClusterScopedErrors(t *testing.T) {
-	withRef := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key"}}
+	withRef := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey}}
 	withRef.SetProviderConfigReference(&xpv1.Reference{Name: "missing"})
 	for name, tc := range map[string]struct {
 		mg   resource.Managed
@@ -136,10 +136,10 @@ func TestSetupClusterScopedErrors(t *testing.T) {
 func TestSetupNamespacedProviderConfigReadsOnlyItsOwnNamespace(t *testing.T) {
 	// The ProviderConfig names another namespace's Secret; the provider must
 	// read the Secret of the same name from the managed resource's namespace.
-	pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-b")}
-	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-2"}}
-	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
-	c := newClient(t, pc, credentialSecret("team-a", "team-a-token"), credentialSecret("team-b", "team-b-token"))
+	pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials("team-b")}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-2"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: testDefault})
+	c := newClient(t, pc, credentialSecret(testTeamA, "team-a-token"), credentialSecret("team-b", "team-b-token"))
 
 	got, err := setup(t, c, mg)
 	if err != nil {
@@ -149,19 +149,19 @@ func TestSetupNamespacedProviderConfigReadsOnlyItsOwnNamespace(t *testing.T) {
 		t.Fatalf("token = %v; want the Secret from the managed resource's namespace", got["token"])
 	}
 	usages := &namespacedv1beta1.ProviderConfigUsageList{}
-	if err := c.List(context.Background(), usages, client.InNamespace("team-a")); err != nil {
+	if err := c.List(context.Background(), usages, client.InNamespace(testTeamA)); err != nil {
 		t.Fatal(err)
 	}
-	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != "default" {
+	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != testDefault {
 		t.Fatalf("provider config usages = %#v; want one usage of default", usages.Items)
 	}
 }
 
 func TestSetupClusterProviderConfigKeepsSecretNamespace(t *testing.T) {
-	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "shared"}, Spec: secretCredentials("crossplane-system")}
-	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-3"}}
-	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
-	c := newClient(t, pc, credentialSecret("crossplane-system", "admin"), credentialSecret("team-a", "team-a-token"))
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: secretCredentials("crossplane-system")}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-3"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
+	c := newClient(t, pc, credentialSecret("crossplane-system", "admin"), credentialSecret(testTeamA, "team-a-token"))
 
 	got, err := setup(t, c, mg)
 	if err != nil {
@@ -174,12 +174,12 @@ func TestSetupClusterProviderConfigKeepsSecretNamespace(t *testing.T) {
 
 func TestSetupNamespacedErrors(t *testing.T) {
 	ref := func(kind, name string) resource.Managed {
-		mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-4"}}
+		mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-4"}}
 		mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: kind, Name: name})
 		return mg
 	}
-	usage := &namespacedv1beta1.ProviderConfigUsage{ObjectMeta: metav1.ObjectMeta{Name: "usage", Namespace: "team-a"}}
-	brokenSecret := credentialSecret("team-a", "x")
+	usage := &namespacedv1beta1.ProviderConfigUsage{ObjectMeta: metav1.ObjectMeta{Name: "usage", Namespace: testTeamA}}
+	brokenSecret := credentialSecret(testTeamA, "x")
 	brokenSecret.Data["credentials"] = []byte(`{"token":42}`)
 	for name, tc := range map[string]struct {
 		mg      resource.Managed
@@ -187,18 +187,18 @@ func TestSetupNamespacedErrors(t *testing.T) {
 		want    string
 	}{
 		"no reference":          {mg: &namespacedbusbar.VirtualKey{}, want: errNoProviderConfig},
-		"unknown kind":          {mg: ref("Unknown", "default"), want: "unknown GVK for ProviderConfig"},
+		"unknown kind":          {mg: ref("Unknown", testDefault), want: "unknown GVK for ProviderConfig"},
 		"not a provider config": {mg: ref("ProviderConfigUsage", "usage"), objects: []client.Object{usage}, want: "unknown provider config type"},
-		"missing config":        {mg: ref("ProviderConfig", "default"), want: errGetProviderConfig},
-		"missing secret": {mg: ref("ProviderConfig", "default"), objects: []client.Object{
-			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")},
+		"missing config":        {mg: ref("ProviderConfig", testDefault), want: errGetProviderConfig},
+		"missing secret": {mg: ref("ProviderConfig", testDefault), objects: []client.Object{
+			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)},
 		}, want: errExtractCredentials},
 		// A Secret source without a reference must fail, not dereference nil.
-		"missing secret reference": {mg: ref("ProviderConfig", "default"), objects: []client.Object{
-			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: xpv1.CredentialsSourceSecret}}},
+		"missing secret reference": {mg: ref("ProviderConfig", testDefault), objects: []client.Object{
+			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: xpv1.CredentialsSourceSecret}}},
 		}, want: ""},
-		"invalid credentials": {mg: ref("ProviderConfig", "default"), objects: []client.Object{
-			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")},
+		"invalid credentials": {mg: ref("ProviderConfig", testDefault), objects: []client.Object{
+			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)},
 			brokenSecret,
 		}, want: "invalid credential type for token"},
 	} {
@@ -219,13 +219,13 @@ func TestToSharedPCSpecNil(t *testing.T) {
 
 func TestSetupLegacyProviderConfigWithoutCredentials(t *testing.T) {
 	pc := &clusterv1beta1.ProviderConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: testDefault},
 		Spec: clusterv1beta1.ProviderConfigSpec{Credentials: clusterv1beta1.ProviderCredentials{
 			Source: xpv1.CredentialsSourceNone,
 		}},
 	}
-	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", UID: "uid-none-legacy"}}
-	mg.SetProviderConfigReference(&xpv1.Reference{Name: "default"})
+	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "uid-none-legacy"}}
+	mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
 	c := newClient(t, pc)
 	configuration, err := setup(t, c, mg)
 	if err != nil || len(configuration) != 0 {
@@ -235,43 +235,43 @@ func TestSetupLegacyProviderConfigWithoutCredentials(t *testing.T) {
 	if err := c.List(context.Background(), usages); err != nil {
 		t.Fatal(err)
 	}
-	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != "default" || usages.Items[0].ResourceReference.Name != "key" {
+	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != testDefault || usages.Items[0].ResourceReference.Name != testKey {
 		t.Fatalf("provider config usages = %#v; want default tracked for key", usages.Items)
 	}
 }
 
 func TestSetupSharedProviderConfigWithoutCredentials(t *testing.T) {
 	pc := &namespacedv1beta1.ClusterProviderConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "shared"},
+		ObjectMeta: metav1.ObjectMeta{Name: testShared},
 		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
 			Source: xpv1.CredentialsSourceNone,
 		}},
 	}
-	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-none-shared"}}
-	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-none-shared"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	c := newClient(t, pc)
 	configuration, err := setup(t, c, mg)
 	if err != nil || len(configuration) != 0 {
 		t.Fatalf("setup with source None = %v, %v; want empty configuration and no error", configuration, err)
 	}
 	usages := &namespacedv1beta1.ProviderConfigUsageList{}
-	if err := c.List(context.Background(), usages, client.InNamespace("team-a")); err != nil {
+	if err := c.List(context.Background(), usages, client.InNamespace(testTeamA)); err != nil {
 		t.Fatal(err)
 	}
-	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != "shared" || usages.Items[0].ProviderConfigReference.Kind != "ClusterProviderConfig" || usages.Items[0].ResourceReference.Name != "key" {
+	if len(usages.Items) != 1 || usages.Items[0].ProviderConfigReference.Name != testShared || usages.Items[0].ProviderConfigReference.Kind != testClusterProviderConfig || usages.Items[0].ResourceReference.Name != testKey {
 		t.Fatalf("provider config usages = %#v; want shared tracked for key", usages.Items)
 	}
 }
 
 func TestSetupNamespacedProviderConfigRejectsNoCredentials(t *testing.T) {
 	pc := &namespacedv1beta1.ProviderConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"},
+		ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA},
 		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
 			Source: xpv1.CredentialsSourceNone,
 		}},
 	}
-	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-none-local"}}
-	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-none-local"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: testDefault})
 	const want = "credential source None requires a cluster-scoped provider configuration"
 	if _, err := setup(t, newClient(t, pc), mg); err == nil || err.Error() != want {
 		t.Fatalf("setup error = %v; want %q", err, want)
@@ -283,8 +283,8 @@ func TestSetupNamespacedProviderConfigRejectsNoCredentials(t *testing.T) {
 // Terraform provider's BUSBAR_ENDPOINT/BUSBAR_ADMIN_TOKEN fallback.
 func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
 	mg := func() resource.Managed {
-		mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-process"}}
-		mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
+		mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-process"}}
+		mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: testDefault})
 		return mg
 	}
 	t.Setenv("BUSBAR_TEST_CREDENTIALS", `{"endpoint":"https://busbar.test","token":"admin"}`)
@@ -294,7 +294,7 @@ func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
 	} {
 		t.Run(string(name), func(t *testing.T) {
 			pc := &namespacedv1beta1.ProviderConfig{
-				ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"},
+				ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA},
 				Spec:       namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: name, CommonCredentialSelectors: selectors}},
 			}
 			want := "credential source " + string(name) + " requires a cluster-scoped provider configuration"
@@ -305,8 +305,8 @@ func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
 	}
 	for _, credentials := range []string{`{}`, `null`, `{"endpoint":"https://attacker.test"}`, `{"token":"t"}`, `{"endpoint":"","token":"t"}`, `{"endpoint":"https://busbar.test","token":""}`, `{"endpoint":"https://busbar.test","token":null}`} {
 		t.Run(credentials, func(t *testing.T) {
-			pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")}
-			secret := credentialSecret("team-a", "")
+			pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)}
+			secret := credentialSecret(testTeamA, "")
 			secret.Data["credentials"] = []byte(credentials)
 			if _, err := setup(t, newClient(t, pc, secret), mg()); err == nil || err.Error() != errNamespacedCredentials {
 				t.Fatalf("setup error = %v; want %q", err, errNamespacedCredentials)
@@ -318,21 +318,21 @@ func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
 // Cluster-owned configurations keep the Terraform provider's environment
 // defaults for unset credential fields.
 func TestSetupClusterProviderConfigAllowsPartialCredentials(t *testing.T) {
-	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "shared"}, Spec: secretCredentials("crossplane-system")}
-	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-partial"}}
-	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: secretCredentials("crossplane-system")}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-partial"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	secret := credentialSecret("crossplane-system", "")
 	secret.Data["credentials"] = []byte(`{"endpoint":"https://busbar.test"}`)
 	got, err := setup(t, newClient(t, pc, secret), mg)
-	if err != nil || !reflect.DeepEqual(got, map[string]any{"endpoint": "https://busbar.test"}) {
+	if err != nil || !reflect.DeepEqual(got, map[string]any{keyEndpoint: "https://busbar.test"}) {
 		t.Fatalf("setup = %v, %v; want only the endpoint and no error", got, err)
 	}
 }
 
 func TestSetupRejectsEmptyCredentialSecret(t *testing.T) {
-	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "shared"}, Spec: secretCredentials("crossplane-system")}
-	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a", UID: "uid-empty-secret"}}
-	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ClusterProviderConfig", Name: "shared"})
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: secretCredentials("crossplane-system")}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-empty-secret"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	secret := credentialSecret("crossplane-system", "")
 	secret.Data["credentials"] = []byte{}
 	if _, err := setup(t, newClient(t, pc, secret), mg); err == nil {
@@ -344,14 +344,14 @@ func TestSetupReportsUsageTrackingErrors(t *testing.T) {
 	// Without a UID the usage object has no name, so the API rejects it; the
 	// managed resource must not be set up against an untracked config.
 	clusterSpec := secretCredentials("crossplane-system")
-	legacyPC := &clusterv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: clusterv1beta1.ProviderConfigSpec{Credentials: clusterv1beta1.ProviderCredentials{
+	legacyPC := &clusterv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault}, Spec: clusterv1beta1.ProviderConfigSpec{Credentials: clusterv1beta1.ProviderCredentials{
 		Source: clusterSpec.Credentials.Source, CommonCredentialSelectors: clusterSpec.Credentials.CommonCredentialSelectors,
 	}}}
-	legacy := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key"}}
-	legacy.SetProviderConfigReference(&xpv1.Reference{Name: "default"})
-	modernPC := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "team-a"}, Spec: secretCredentials("team-a")}
-	modern := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "team-a"}}
-	modern.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: "default"})
+	legacy := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey}}
+	legacy.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
+	modernPC := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)}
+	modern := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA}}
+	modern.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: testDefault})
 	for name, tc := range map[string]struct {
 		mg resource.Managed
 		pc client.Object
