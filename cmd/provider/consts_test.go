@@ -11,4 +11,6 @@ const (
 	testTerraformVersion = "1.5.7"
 	testInitOnly         = "init-only"
 	testDocumentKey      = "document"
+	testProviderSource   = "getbusbar/busbar"
+	testConfigSecretName = "gateway-config-document"
 )
