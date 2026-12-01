@@ -98,3 +98,50 @@ fn go_setup_is_defined_before_its_job() {
     let job = ci.find("\ngo-check:").expect("go-check job");
     assert!(template < job, ".go-setup is defined after go-check");
 }
+
+#[test]
+fn go_check_reads_the_shared_go_archive() {
+    // Owner, 1 Dec: the CI Macs pulled the Go toolchain, golangci-lint and every module from the WAN on each go-check
+    // (the slot is wiped after the job). go-check extends busbar-ci's .trusted-go-cache (one archive per go.sum on the
+    // MinIO cache, read everywhere, written only by the protected dev push), keeps GOPATH and GOCACHE in its paths, and
+    // downloads a tool archive only when the cached copy is missing or fails its sha256.
+    let ci = ci();
+    assert!(
+        ci.contains("file: templates/cache.yml"),
+        "busbar-ci templates/cache.yml is not included"
+    );
+    assert!(
+        ci.contains("extends: [.go-setup, .trusted-go-cache]"),
+        "go-check does not extend .trusted-go-cache"
+    );
+    assert_eq!(
+        ci.matches("CACHE_POLICY: pull-push").count(),
+        1,
+        "the go archive is written by more than the dev pipeline (or by none)"
+    );
+    assert!(
+        ci.contains("CACHE_POLICY: pull "),
+        "the default CACHE_POLICY is not read-only"
+    );
+    assert!(
+        !ci.contains("gofmt -s -l .)"),
+        "gofmt walks the in-checkout cache"
+    );
+    let setup = read("scripts/ci-go-setup.sh");
+    assert!(
+        setup.contains("GOPATH=$CI_PROJECT_DIR/.cache/go ")
+            && setup.contains("GOCACHE=$CI_PROJECT_DIR/.cache/go-build"),
+        "GOPATH and GOCACHE are not the .trusted-go-cache paths"
+    );
+    assert_eq!(
+        setup
+            .matches("shasum -a 256 -c - >/dev/null 2>&1 || curl")
+            .count(),
+        2,
+        "a tool archive is downloaded on every job instead of on a cache miss"
+    );
+    assert!(
+        setup.contains("$CI_PROJECT_DIR/.cache/go/pkg/mod/cache/dl"),
+        "the tool archives are not kept inside the go archive"
+    );
+}
