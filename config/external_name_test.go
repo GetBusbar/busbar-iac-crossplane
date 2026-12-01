@@ -8,8 +8,8 @@ import (
 
 func TestHookExternalName(t *testing.T) {
 	e := ExternalNameConfigs["busbar_hook"]
-	got, err := e.GetExternalNameFn(map[string]any{testFieldName: "redactor"})
-	if err != nil || got != "redactor" {
+	got, err := e.GetExternalNameFn(map[string]any{testFieldName: testRedactor})
+	if err != nil || got != testRedactor {
 		t.Fatalf("hook identity = %q, %v", got, err)
 	}
 	for _, state := range []map[string]any{{}, {testFieldName: nil}, {testFieldName: true}, {testFieldName: ""}} {
@@ -18,8 +18,8 @@ func TestHookExternalName(t *testing.T) {
 		}
 	}
 	args := map[string]any{}
-	e.SetIdentifierArgumentFn(args, "redactor")
-	if args[testFieldName] != "redactor" {
+	e.SetIdentifierArgumentFn(args, testRedactor)
+	if args[testFieldName] != testRedactor {
 		t.Fatal("hook name not configured")
 	}
 }
@@ -31,7 +31,7 @@ func TestProvidersApplyExternalNames(t *testing.T) {
 			if hook.GetExternalNameFn == nil {
 				t.Fatal("hook external name not configured")
 			}
-			if got, err := hook.GetExternalNameFn(map[string]any{testFieldName: "redactor"}); err != nil || got != "redactor" {
+			if got, err := hook.GetExternalNameFn(map[string]any{testFieldName: testRedactor}); err != nil || got != testRedactor {
 				t.Fatalf("hook identity = %q, %v; want the hook name", got, err)
 			}
 			// Server-assigned identities must not be initialised from metadata.name.

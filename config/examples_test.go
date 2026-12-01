@@ -18,7 +18,7 @@ import (
 
 func TestExamplesMatchProviderContract(t *testing.T) {
 	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
-		for _, name := range []string{testConfig, "hook", "virtualkey"} {
+		for _, name := range []string{testConfig, testHook, "virtualkey"} {
 			t.Run(scope+"/"+name, func(t *testing.T) {
 				data, err := os.ReadFile(filepath.Join("..", "examples", scope, "busbar", name+".yaml"))
 				if err != nil {
@@ -60,7 +60,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 				if scope == testScopeNamespaced {
 					group = "busbar.busbar.m.crossplane.io"
 				}
-				plural := map[string]string{testConfig: "configs", "hook": "hooks", "virtualkey": "virtualkeys"}[name]
+				plural := map[string]string{testConfig: "configs", testHook: "hooks", "virtualkey": "virtualkeys"}[name]
 				crdData, err := os.ReadFile(filepath.Join("..", "package", "crds", group+"_"+plural+".yaml"))
 				if err != nil {
 					t.Fatal(err)
@@ -77,7 +77,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					t.Fatalf("example is %s %s; want %s/%s %s", object.APIVersion, object.Kind, crd.Spec.Group, crd.Spec.Versions[0].Name, crd.Spec.Names.Kind)
 				}
 				properties := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["forProvider"].Properties
-				attributes := terraformAttributes(t, "busbar_"+map[string]string{testConfig: testConfig, "hook": "hook", "virtualkey": "virtual_key"}[name])
+				attributes := terraformAttributes(t, "busbar_"+map[string]string{testConfig: testConfig, testHook: testHook, "virtualkey": "virtual_key"}[name])
 				for key := range object.Spec.ForProvider {
 					if _, ok := properties[key]; !ok {
 						t.Fatalf("example field %q is absent from generated CRD", key)
@@ -149,7 +149,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 					if _, ok := ref["namespace"]; ok != (scope == testScopeCluster) {
 						t.Fatal("only cluster-scoped connection secret references carry a namespace")
 					}
-				case "hook":
+				case testHook:
 					if fields["kind"] != "gate" || fields["module"] != "pii-redactor" || fields["prompt"] != "rw" || !reflect.DeepEqual(fields["phase"], []any{"request"}) {
 						t.Fatal("invalid redactor hook contract")
 					}
