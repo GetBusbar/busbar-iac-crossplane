@@ -6,4 +6,6 @@ const (
 	testScopeNamespaced = "namespaced"
 	testConfig          = "config"
 	testFieldName       = "name"
+	testHook            = "hook"
+	testRedactor        = "redactor"
 )
