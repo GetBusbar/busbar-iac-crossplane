@@ -51,7 +51,7 @@ func TestWorkspaceManagementPolicies(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
+			setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource, Version: testVersion}, Configuration: map[string]any{}}
 			if _, err := store.Workspace(context.Background(), newConfigSecretReader(t, ""), tc.managed, setup, tc.provider.Resources["busbar_hook"]); err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +91,7 @@ func newConfigSecretReader(t *testing.T, document string) *configSecretReader {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gateway-config-document", Namespace: testDefault}, Data: map[string][]byte{testDocumentKey: []byte(document), "override": []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testConfigSecretName, Namespace: testDefault}, Data: map[string][]byte{testDocumentKey: []byte(document), "override": []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
 	return &configSecretReader{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()}
 }
 func (r *configSecretReader) GetSecretData(ctx context.Context, ref *xpv1.SecretReference) (map[string][]byte, error) {
@@ -119,8 +119,8 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
 		for _, mode := range []string{testForProvider, testInitOnly, "override"} {
 			t.Run(scope+"/"+mode, func(t *testing.T) {
-				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: "gateway-config-document", Namespace: testDefault}, Key: testDocumentKey}
-				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: "gateway-config-document"}, Key: testDocumentKey}
+				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: testConfigSecretName, Namespace: testDefault}, Key: testDocumentKey}
+				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: testConfigSecretName}, Key: testDocumentKey}
 				clusterOverride, localOverride := clusterRef, localRef
 				clusterOverride.Key = "override"
 				localOverride.Key = "override"
@@ -173,7 +173,7 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 					}
 				})
 				reader := newConfigSecretReader(t, document)
-				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
+				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource, Version: testVersion}, Configuration: map[string]any{}}
 				if _, err := store.Workspace(context.Background(), reader, managed, setup, provider.Resources["busbar_config"]); err != nil {
 					t.Fatal(err)
 				}

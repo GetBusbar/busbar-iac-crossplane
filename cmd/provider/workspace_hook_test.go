@@ -73,7 +73,7 @@ func TestWorkspaceHookEmptyPhase(t *testing.T) {
 				flags := &feature.Flags{}
 				flags.Enable(feature.EnableBetaManagementPolicies)
 				dir := t.TempDir()
-				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
+				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource, Version: testVersion}, Configuration: map[string]any{}}
 				producer, err := terraform.NewFileProducer(context.Background(), newConfigSecretReader(t, ""), dir, managed, setup, provider.Resources["busbar_hook"], terraform.WithFileProducerFeatures(flags))
 				if err != nil {
 					t.Fatal(err)
@@ -121,8 +121,8 @@ func TestWorkspaceHookSettingsSecretReferences(t *testing.T) {
 	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
 		for _, mode := range []string{testForProvider, testInitOnly} {
 			t.Run(scope+"/"+mode, func(t *testing.T) {
-				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: "gateway-config-document", Namespace: testDefault}, Key: testDocumentKey}
-				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: "gateway-config-document"}, Key: testDocumentKey}
+				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: testConfigSecretName, Namespace: testDefault}, Key: testDocumentKey}
+				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: testConfigSecretName}, Key: testDocumentKey}
 				var managed resource.Terraformed
 				provider := config.GetProvider()
 				if scope == testScopeCluster {
@@ -159,7 +159,7 @@ func TestWorkspaceHookSettingsSecretReferences(t *testing.T) {
 					}
 				})
 				reader := newConfigSecretReader(t, settings)
-				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
+				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource, Version: testVersion}, Configuration: map[string]any{}}
 				if _, err := store.Workspace(context.Background(), reader, managed, setup, provider.Resources["busbar_hook"]); err != nil {
 					t.Fatal(err)
 				}
