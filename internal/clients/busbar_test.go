@@ -9,7 +9,7 @@ import (
 func TestParseCredentials(t *testing.T) {
 	for _, input := range []string{`{"endpoint":"https://example.test","token":"secret","insecure":true}`, `{"endpoint":"https://example.test","token":"secret","insecure":"true"}`, `{"endpoint":"https://example.test","token":"secret","insecure":"1"}`} {
 		got, err := parseCredentials([]byte(input))
-		want := map[string]any{"endpoint": "https://example.test", "token": "secret", "insecure": true}
+		want := map[string]any{keyEndpoint: "https://example.test", "token": "secret", "insecure": true}
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("parseCredentials(%s) = %v, %v; want %v", input, got, err, want)
 		}
@@ -33,7 +33,7 @@ func TestParseCredentials(t *testing.T) {
 // other key in the credential Secret stays out of the provider block.
 func TestParseCredentialsIgnoresUnknownKeys(t *testing.T) {
 	got, err := parseCredentials([]byte(`{"endpoint":"https://example.test","token":"secret","ca_cert":"CA","proxy_url":"http://proxy.test"}`))
-	if want := map[string]any{"endpoint": "https://example.test", "token": "secret"}; err != nil || !reflect.DeepEqual(got, want) {
+	if want := map[string]any{keyEndpoint: "https://example.test", "token": "secret"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("parseCredentials() = %v, %v; want %v", got, err, want)
 	}
 }

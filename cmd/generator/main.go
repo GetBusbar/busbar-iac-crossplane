@@ -40,23 +40,46 @@ type replacement struct {
 func fixGeneratedResources(root string) error {
 	for _, scope := range []string{"cluster", "namespaced"} {
 		dir := filepath.Join(root, "apis", scope, "busbar", "v1alpha1")
-		for _, r := range generatedResourceReplacements(scope) {
-			path := filepath.Join(dir, r.file)
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			old := []byte(r.old)
-			if n := bytes.Count(data, old); n != r.count {
-				return fmt.Errorf("generated resource contract changed in %s: expected %d matches, got %d", path, r.count, n)
-			}
-			data, err = format.Source(bytes.ReplaceAll(data, old, []byte(r.new)))
-			if err != nil {
-				return fmt.Errorf("cannot format %s after generated resource rewrite: %w", path, err)
-			}
-			if err := os.WriteFile(path, data, 0644); err != nil {
-				return err
-			}
+		if err := fixGeneratedScope(dir, generatedResourceReplacements(scope)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fixGeneratedScope applies one scope's replacements. The files are opened through an os.Root on the generated
+// API directory, so a replacement can only ever read or write a file inside it.
+func fixGeneratedScope(dir string, replacements []replacement) error {
+	generated, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	err = applyReplacements(generated, dir, replacements)
+	if closeErr := generated.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+// applyReplacements rewrites each file in place. The files already exist, so the mode passed to WriteFile is
+// used only if one were created, and then it is owner-only.
+func applyReplacements(generated *os.Root, dir string, replacements []replacement) error {
+	for _, r := range replacements {
+		path := filepath.Join(dir, r.file)
+		data, err := generated.ReadFile(r.file)
+		if err != nil {
+			return err
+		}
+		old := []byte(r.old)
+		if n := bytes.Count(data, old); n != r.count {
+			return fmt.Errorf("generated resource contract changed in %s: expected %d matches, got %d", path, r.count, n)
+		}
+		data, err = format.Source(bytes.ReplaceAll(data, old, []byte(r.new)))
+		if err != nil {
+			return fmt.Errorf("cannot format %s after generated resource rewrite: %w", path, err)
+		}
+		if err := generated.WriteFile(r.file, data, 0o600); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -69,11 +92,13 @@ func generatedResourceReplacements(scope string) []replacement {
 		selector = "v1.LocalSecretKeySelector"
 	}
 	oldRule := "|| has(self.forProvider.documentSecretRef)"
-	replacements := []replacement{
-		{"zz_config_types.go", "DocumentSecretRef " + selector + " `json:\"documentSecretRef\" tf:\"-\"`", "DocumentSecretRef *" + selector + " `json:\"documentSecretRef,omitempty\" tf:\"-\"`", 2},
-		{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},
-		{"zz_config_types.go", "spec.forProvider.documentSecretRef is a required parameter", "spec.forProvider.documentSecretRef or spec.initProvider.documentSecretRef is required", 1},
-	}
+	// 3 config rewrites, 2 presence markers and two listReplacements sets of 4.
+	replacements := make([]replacement, 0, 13)
+	replacements = append(replacements,
+		replacement{"zz_config_types.go", "DocumentSecretRef " + selector + " `json:\"documentSecretRef\" tf:\"-\"`", "DocumentSecretRef *" + selector + " `json:\"documentSecretRef,omitempty\" tf:\"-\"`", 2},
+		replacement{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},
+		replacement{"zz_config_types.go", "spec.forProvider.documentSecretRef is a required parameter", "spec.forProvider.documentSecretRef or spec.initProvider.documentSecretRef is required", 1},
+	)
 	for _, field := range []string{"ForProvider", "InitProvider"} {
 		old, new := presenceMarker(field, "DocumentSecretRef", "document")
 		replacements = append(replacements, replacement{"zz_config_terraformed.go", old, new, 1})
@@ -124,7 +149,9 @@ func normalize(body string) string {
 // formats. Init conversion returns effective defaults for every Upjet merge path.
 // Sensitive presence markers share the same conversion rewrite to avoid overlap.
 func listReplacements(kind, goField, jsonField, tfField, comment, secretRef string) []replacement {
-	replacements := []replacement{{"zz_" + kind + "_types.go", `json:"` + jsonField + `,omitempty"`, `json:"` + jsonField + `,omitzero"`, 3}}
+	// One types rewrite and one conversion rewrite for each of the three fields below.
+	replacements := make([]replacement, 0, 4)
+	replacements = append(replacements, replacement{"zz_" + kind + "_types.go", `json:"` + jsonField + `,omitempty"`, `json:"` + jsonField + `,omitzero"`, 3})
 	for _, field := range []struct{ source, variable string }{
 		{"Spec.ForProvider", "p"}, {"Spec.InitProvider", "p"}, {"Status.AtProvider", "o"},
 	} {
