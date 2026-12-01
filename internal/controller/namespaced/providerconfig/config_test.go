@@ -16,6 +16,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/testutil"
 )
 
 func newManager(t *testing.T, logged *[]string) ctrl.Manager {
@@ -60,6 +61,9 @@ func setupGatedAndOpen(t *testing.T, mgr ctrl.Manager) {
 // Controller names are unique per process, which makes a second set-up of the
 // same controllers observable.
 func TestSetupGatedSetsUpOnceGVKsExist(t *testing.T) {
+	if !testutil.RunInSubprocess(t) {
+		return
+	}
 	var logged []string
 	setupGatedAndOpen(t, newManager(t, &logged))
 	if len(logged) != 0 {
