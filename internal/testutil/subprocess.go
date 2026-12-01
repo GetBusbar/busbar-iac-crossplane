@@ -22,7 +22,7 @@ func RunInSubprocess(t *testing.T) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1") //nolint:gosec // re-executes this same test binary with a quoted test name
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, sentinel+"=") {
 			cmd.Env = append(cmd.Env, entry)

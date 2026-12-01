@@ -50,7 +50,7 @@ func TestWorkspaceVirtualKeyPools(t *testing.T) {
 					flags := &feature.Flags{}
 					flags.Enable(feature.EnableBetaManagementPolicies)
 					dir := t.TempDir()
-					setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
+					setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
 					producer, err := terraform.NewFileProducer(context.Background(), newConfigSecretReader(t, ""), dir, managed, setup, scope.provider.Resources["busbar_virtual_key"], terraform.WithFileProducerFeatures(flags))
 					if err != nil {
 						t.Fatal(err)
