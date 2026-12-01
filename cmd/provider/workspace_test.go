@@ -91,7 +91,7 @@ func newConfigSecretReader(t *testing.T, document string) *configSecretReader {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testConfigSecretName, Namespace: testDefault}, Data: map[string][]byte{testDocumentKey: []byte(document), "override": []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testConfigSecretName, Namespace: testDefault}, Data: map[string][]byte{testDocumentKey: []byte(document), testOverride: []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
 	return &configSecretReader{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()}
 }
 func (r *configSecretReader) GetSecretData(ctx context.Context, ref *xpv1.SecretReference) (map[string][]byte, error) {
@@ -117,13 +117,13 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 	document := `{"config":{"providers":{},"models":{}}}`
 	override := `{"config":{"providers":{},"models":{},"pools":{}}}`
 	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
-		for _, mode := range []string{testForProvider, testInitOnly, "override"} {
+		for _, mode := range []string{testForProvider, testInitOnly, testOverride} {
 			t.Run(scope+"/"+mode, func(t *testing.T) {
 				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: testConfigSecretName, Namespace: testDefault}, Key: testDocumentKey}
 				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: testConfigSecretName}, Key: testDocumentKey}
 				clusterOverride, localOverride := clusterRef, localRef
-				clusterOverride.Key = "override"
-				localOverride.Key = "override"
+				clusterOverride.Key = testOverride
+				localOverride.Key = testOverride
 				var managed resource.Terraformed
 				provider := config.GetProvider()
 				want, keys := document, []string{testDocumentKey}
@@ -136,7 +136,7 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 					if mode == testForProvider {
 						object.Spec.ForProvider.DocumentSecretRef = &clusterRef
 					}
-					if mode == "override" {
+					if mode == testOverride {
 						object.Spec.ForProvider.DocumentSecretRef = &clusterOverride
 					}
 					managed = object
@@ -148,7 +148,7 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 					if mode == testForProvider {
 						object.Spec.ForProvider.DocumentSecretRef = &localRef
 					}
-					if mode == "override" {
+					if mode == testOverride {
 						object.Spec.ForProvider.DocumentSecretRef = &localOverride
 					}
 					managed = object
@@ -157,9 +157,9 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 				if mode == testInitOnly {
 					ignored = []string{testDocumentKey}
 				}
-				if mode == "override" {
+				if mode == testOverride {
 					want = override
-					keys = []string{testDocumentKey, "override"}
+					keys = []string{testDocumentKey, testOverride}
 				}
 				flags := &feature.Flags{}
 				flags.Enable(feature.EnableBetaManagementPolicies)
