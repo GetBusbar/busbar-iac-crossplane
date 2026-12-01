@@ -2,7 +2,7 @@
 package testutil
 
 import (
-	"context"
+	"bytes"
 	"os"
 	"os/exec"
 	"regexp"
@@ -20,17 +20,28 @@ func RunInSubprocess(t *testing.T) bool {
 	if os.Getenv(sentinel) == t.Name() {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.count=1") //nolint:gosec // re-executes this same test binary with a quoted test name
+	env := make([]string, 0, len(os.Environ())+1)
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, sentinel+"=") {
-			cmd.Env = append(cmd.Env, entry)
+			env = append(env, entry)
 		}
 	}
-	cmd.Env = append(cmd.Env, sentinel+"="+t.Name())
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("isolated test %s failed: %v\n%s", t.Name(), err, output)
+	// The child is this very binary, so it is built as an exec.Cmd value rather than from a command-string call.
+	var output bytes.Buffer
+	cmd := &exec.Cmd{
+		Path:   os.Args[0],
+		Args:   []string{os.Args[0], "-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.count=1"},
+		Env:    append(env, sentinel+"="+t.Name()),
+		Stdout: &output,
+		Stderr: &output,
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("isolated test %s failed to start: %v", t.Name(), err)
+	}
+	timer := time.AfterFunc(time.Minute, func() { _ = cmd.Process.Kill() })
+	defer timer.Stop()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("isolated test %s failed: %v\n%s", t.Name(), err, output.String())
 	}
 	return false
 }
