@@ -36,8 +36,8 @@ func TestWorkspaceManagementPolicies(t *testing.T) {
 		managed  resource.Terraformed
 		provider *ujconfig.Provider
 	}{
-		{"cluster", &cluster.Hook{Spec: cluster.HookSpec{ForProvider: cluster.HookParameters{Kind: &kind, Module: &module}, InitProvider: cluster.HookInitParameters{Priority: &priority}}}, config.GetProvider()},
-		{"namespaced", &namespaced.Hook{Spec: namespaced.HookSpec{ForProvider: namespaced.HookParameters{Kind: &kind, Module: &module}, InitProvider: namespaced.HookInitParameters{Priority: &priority}}}, config.GetProviderNamespaced()},
+		{testScopeCluster, &cluster.Hook{Spec: cluster.HookSpec{ForProvider: cluster.HookParameters{Kind: &kind, Module: &module}, InitProvider: cluster.HookInitParameters{Priority: &priority}}}, config.GetProvider()},
+		{testScopeNamespaced, &namespaced.Hook{Spec: namespaced.HookSpec{ForProvider: namespaced.HookParameters{Kind: &kind, Module: &module}, InitProvider: namespaced.HookInitParameters{Priority: &priority}}}, config.GetProviderNamespaced()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			flags := &feature.Flags{}
@@ -51,7 +51,7 @@ func TestWorkspaceManagementPolicies(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: "0.1.0"}, Configuration: map[string]any{}}
+			setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
 			if _, err := store.Workspace(context.Background(), newConfigSecretReader(t, ""), tc.managed, setup, tc.provider.Resources["busbar_hook"]); err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +91,7 @@ func newConfigSecretReader(t *testing.T, document string) *configSecretReader {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gateway-config-document", Namespace: "default"}, Data: map[string][]byte{"document": []byte(document), "override": []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "gateway-config-document", Namespace: testDefault}, Data: map[string][]byte{"document": []byte(document), "override": []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
 	return &configSecretReader{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()}
 }
 func (r *configSecretReader) GetSecretData(ctx context.Context, ref *xpv1.SecretReference) (map[string][]byte, error) {
@@ -116,10 +116,10 @@ func (r *configSecretReader) GetSecretValue(ctx context.Context, sel xpv1.Secret
 func TestWorkspaceConfigSecretReferences(t *testing.T) {
 	document := `{"config":{"providers":{},"models":{}}}`
 	override := `{"config":{"providers":{},"models":{},"pools":{}}}`
-	for _, scope := range []string{"cluster", "namespaced"} {
-		for _, mode := range []string{"for-provider", "init-only", "override"} {
+	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
+		for _, mode := range []string{testForProvider, "init-only", "override"} {
 			t.Run(scope+"/"+mode, func(t *testing.T) {
-				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: "gateway-config-document", Namespace: "default"}, Key: "document"}
+				clusterRef := xpv1.SecretKeySelector{SecretReference: xpv1.SecretReference{Name: "gateway-config-document", Namespace: testDefault}, Key: "document"}
 				localRef := xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: "gateway-config-document"}, Key: "document"}
 				clusterOverride, localOverride := clusterRef, localRef
 				clusterOverride.Key = "override"
@@ -128,12 +128,12 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 				provider := config.GetProvider()
 				want, keys := document, []string{"document"}
 				ignored := []string(nil)
-				if scope == "cluster" {
+				if scope == testScopeCluster {
 					object := &cluster.Config{}
-					if mode != "for-provider" {
+					if mode != testForProvider {
 						object.Spec.InitProvider.DocumentSecretRef = &clusterRef
 					}
-					if mode == "for-provider" {
+					if mode == testForProvider {
 						object.Spec.ForProvider.DocumentSecretRef = &clusterRef
 					}
 					if mode == "override" {
@@ -141,11 +141,11 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 					}
 					managed = object
 				} else {
-					object := &namespaced.Config{ObjectMeta: metav1.ObjectMeta{Namespace: "default"}}
-					if mode != "for-provider" {
+					object := &namespaced.Config{ObjectMeta: metav1.ObjectMeta{Namespace: testDefault}}
+					if mode != testForProvider {
 						object.Spec.InitProvider.DocumentSecretRef = &localRef
 					}
-					if mode == "for-provider" {
+					if mode == testForProvider {
 						object.Spec.ForProvider.DocumentSecretRef = &localRef
 					}
 					if mode == "override" {
@@ -173,7 +173,7 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 					}
 				})
 				reader := newConfigSecretReader(t, document)
-				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: "0.1.0"}, Configuration: map[string]any{}}
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar", Version: testVersion}, Configuration: map[string]any{}}
 				if _, err := store.Workspace(context.Background(), reader, managed, setup, provider.Resources["busbar_config"]); err != nil {
 					t.Fatal(err)
 				}

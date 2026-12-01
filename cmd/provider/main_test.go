@@ -65,8 +65,13 @@ func (f *fakeAPIServer) serve(w http.ResponseWriter, r *http.Request) {
 		f.verbs = append(f.verbs, sar.Spec.ResourceAttributes.Group+"/"+sar.Spec.ResourceAttributes.Resource+":"+sar.Spec.ResourceAttributes.Verb)
 		f.mu.Unlock()
 		sar.Status.Allowed = f.allowed
+		body, err := json.Marshal(sar)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(sar)
+		_, _ = w.Write(body)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)

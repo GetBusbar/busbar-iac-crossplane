@@ -18,8 +18,8 @@ variables:
   BUSBAR_POOL_SUFFIX: ""   # default for MRs and before the protected group variable exists; the protected group variable (infra gitlab/ pool_suffix.tf) overrides it on protected refs
   GIT_DEPTH: "1"
 
-# The Mac host carries no Go: scripts/ci-go-setup.sh installs the sha256-pinned darwin-arm64 toolchain go.mod names,
-# with every Go cache in the job's build dir outside the checkout.
+# The Mac host carries no Go: scripts/ci-go-setup.sh installs the sha256-pinned darwin-arm64 toolchain go.mod names and
+# the golangci-lint the Makefile pins, with every Go cache in the job's build dir outside the checkout.
 .go-setup:
   before_script:
     - . scripts/ci-go-setup.sh
@@ -36,6 +36,7 @@ go-check:
     - test -z "$(gofmt -s -l .)" || { gofmt -s -l .; exit 1; }
     - go build ./...
     - go vet ./...
+    - golangci-lint run ./...
     - go test ./...
 
 # cluster/test/setup.sh against a fake kubectl (std-only Rust tests; no cluster needed). Run from the crate so its
