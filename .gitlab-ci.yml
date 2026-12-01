@@ -5,6 +5,7 @@ workflow:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       auto_cancel:
         on_new_commit: none
+      variables: {CACHE_POLICY: pull-push} # the protected dev pipeline alone writes the go archive (busbar-ci templates/cache.yml)
     - if: '$CI_PIPELINE_SOURCE == "web"'
 
 stages: [check]
@@ -17,9 +18,13 @@ default:
 variables:
   BUSBAR_POOL_SUFFIX: ""   # default for MRs and before the protected group variable exists; the protected group variable (infra gitlab/ pool_suffix.tf) overrides it on protected refs
   GIT_DEPTH: "1"
+  CACHE_POLICY: pull # busbar-ci templates/cache.yml: every pipeline reads the go archive; only the dev pipeline (workflow) writes it
+  CACHE_SCOPE: ""
 
 # The Mac host carries no Go: scripts/ci-go-setup.sh installs the sha256-pinned darwin-arm64 toolchain go.mod names and
-# the golangci-lint the Makefile pins, with every Go cache in the job's build dir outside the checkout.
+# the golangci-lint the Makefile pins. Modules, the build cache and both tool archives come from the shared go archive
+# (busbar-ci .trusted-go-cache: .cache/go, .cache/go-build in the checkout, one archive per go.sum on the MinIO cache), so
+# a job reaches the WAN only on a miss; the tool archives are checked against their sha256 before every use.
 .go-setup:
   before_script:
     - . scripts/ci-go-setup.sh
@@ -27,13 +32,13 @@ variables:
 # Generated code (apis/, examples-generated/, config/ schema) is not regenerated here: `make generate` needs the build
 # submodule and a terraform provider schema fetch, which this job does not have. go build/vet/test prove it compiles.
 go-check:
-  extends: .go-setup
+  extends: [.go-setup, .trusted-go-cache]
   stage: check
   variables:
     BUSBAR_JOB_SIZE: M # native compile job: honest host RAM admission charge
-    GOFLAGS: "-p=4" # four packages at a time, inside M
+    GOFLAGS: "-p=4 -mod=readonly -modcacherw" # four packages at a time, inside M; modules only as go.sum pins them; a module cache the slot sweep can remove
   script:
-    - test -z "$(gofmt -s -l .)" || { gofmt -s -l .; exit 1; }
+    - test -z "$(git ls-files -z '*.go' | xargs -0 gofmt -s -l)" || { git ls-files -z '*.go' | xargs -0 gofmt -s -l; exit 1; } # tracked files only: the go archive sits in the checkout
     - go build ./...
     - go vet ./...
     - golangci-lint run ./...
@@ -63,3 +68,8 @@ ci-pool-tags:
       bad=$(awk '/^[[:space:]]*tags:[[:space:]]*\[(native|linux|x86)([^-[:alnum:]_]|$)/ {print FILENAME":"FNR": "$0}' .gitlab-ci.yml)
       if [ -n "$bad" ]; then echo "FAIL: protected-ref pipelines would run these on an unprotected runner (write the tag with the BUSBAR_POOL_SUFFIX suffix):"; echo "$bad"; exit 1; fi
       grep -q '^  BUSBAR_POOL_SUFFIX: ""' .gitlab-ci.yml || { echo 'FAIL: .gitlab-ci.yml does not declare the default BUSBAR_POOL_SUFFIX: "" under variables:'; exit 1; }
+
+include:
+  - project: GetBusbar/busbar-ci
+    ref: main
+    file: templates/cache.yml # .trusted-go-cache: the shared go archive go-check extends
