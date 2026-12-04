@@ -34,10 +34,6 @@ variables:
 go-check:
   extends: [.go-setup, .trusted-go-cache]
   stage: check
-  rules:
-    - if: '$CACHE_POLICY == "pull-push"'
-      variables: {DISPATCH_REUSE: "off"} # Populates the shared Go archive on the default branch.
-    - when: on_success
   variables:
     DISPATCH_JOB_SIZE: M # native compile job: honest host RAM admission charge
     GOFLAGS: "-p=4 -mod=readonly -modcacherw" # four packages at a time, inside M; modules only as go.sum pins them; a module cache the slot sweep can remove
