@@ -154,7 +154,7 @@ func (tr *VirtualKey) LateInitialize(attrs []byte) (bool, error) {
 	}
 	opts := []resource.GenericLateInitializerOption{
 		resource.WithZeroValueJSONOmitEmptyFilter(resource.CNameWildcard),
-		+resource.WithNameFilter("AllowedPools"),
+		resource.WithNameFilter("AllowedPools"),
 		resource.WithNameFilter("IssueAwsCredential"),
 		resource.WithNameFilter("Name"),
 	}

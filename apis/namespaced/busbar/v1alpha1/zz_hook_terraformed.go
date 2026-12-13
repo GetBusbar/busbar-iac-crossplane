@@ -154,7 +154,7 @@ func (tr *Hook) LateInitialize(attrs []byte) (bool, error) {
 	}
 	opts := []resource.GenericLateInitializerOption{
 		resource.WithZeroValueJSONOmitEmptyFilter(resource.CNameWildcard),
-		+resource.WithNameFilter("Kind"),
+		resource.WithNameFilter("Kind"),
 		resource.WithNameFilter("Prompt"),
 		resource.WithNameFilter("User"),
 	}
