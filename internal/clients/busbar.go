@@ -3,6 +3,11 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"net/netip"
+	"net/url"
+	"os"
+	"strings"
+	"unicode"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
@@ -24,7 +29,20 @@ const (
 	errExtractCredentials    = "cannot extract credentials"
 	errUnmarshalCredentials  = "cannot unmarshal busbar credentials as JSON"
 	errNamespacedCredentials = "credentials of a namespaced ProviderConfig must set endpoint and token"
+	errNamespaceNotAllowed   = "namespace is not permitted to use ClusterProviderConfig"
+	errNamespacedEndpoint    = "endpoint of a namespaced ProviderConfig is not permitted"
+
+	// envAllowedEndpointHosts optionally restricts namespaced ProviderConfig
+	// endpoints to a comma-separated list of exact hostnames or ".domain" suffixes.
+	envAllowedEndpointHosts = "BUSBAR_ALLOWED_ENDPOINT_HOSTS"
 )
+
+var restrictedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+}
 
 // keyEndpoint is the credentials key that names the Busbar API endpoint.
 const keyEndpoint = "endpoint"
@@ -66,8 +84,10 @@ func TerraformSetupBuilder(version, providerSource, providerVersion string) terr
 		if err != nil {
 			return ps, err
 		}
-		if namespaceOwned && (configuration[keyEndpoint] == nil || configuration["token"] == nil) {
-			return ps, errors.New(errNamespacedCredentials)
+		if namespaceOwned {
+			if err := validateNamespacedConfiguration(configuration); err != nil {
+				return ps, err
+			}
 		}
 		ps.Configuration = configuration
 		return ps, nil
@@ -208,7 +228,10 @@ func resolveModern(ctx context.Context, crClient client.Client, mg resource.Mode
 		}
 		namespaceOwned = true
 	case *namespacedv1beta1.ClusterProviderConfig:
-		pcSpec = pc.Spec
+		if !namespaceAllowed(pc.Spec.AllowedNamespaces, mg.GetNamespace()) {
+			return nil, false, errors.Errorf("%s %q", errNamespaceNotAllowed, pc.GetName())
+		}
+		pcSpec = namespacedv1beta1.ProviderConfigSpec{Credentials: pc.Spec.Credentials}
 	default:
 		return nil, false, errors.New("unknown provider config type")
 	}
@@ -217,4 +240,145 @@ func resolveModern(ctx context.Context, crClient client.Client, mg resource.Mode
 		return nil, false, errors.Wrap(err, errTrackUsage)
 	}
 	return &pcSpec, namespaceOwned, nil
+}
+
+func namespaceAllowed(allowed []string, namespace string) bool {
+	if namespace == "" {
+		return false
+	}
+	for _, entry := range allowed {
+		if entry == "*" || entry == namespace {
+			return true
+		}
+	}
+	return false
+}
+
+func validateNamespacedConfiguration(configuration map[string]any) error {
+	endpoint, ok := configuration[keyEndpoint].(string)
+	if !ok || configuration["token"] == nil {
+		return errors.New(errNamespacedCredentials)
+	}
+	return validateNamespacedEndpoint(endpoint, os.Getenv(envAllowedEndpointHosts))
+}
+
+func validateNamespacedEndpoint(raw, allowlist string) error {
+	host, err := parseNamespacedHost(raw)
+	if err != nil {
+		return err
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isForbiddenIP(addr) {
+			return errors.New(errNamespacedEndpoint)
+		}
+	} else if isForbiddenHostname(host) {
+		return errors.New(errNamespacedEndpoint)
+	}
+	if !matchesHostAllowlist(host, allowlist) {
+		return errors.New(errNamespacedEndpoint)
+	}
+	return nil
+}
+
+func parseNamespacedHost(raw string) (string, error) {
+	if strings.IndexFunc(raw, isInvalidURLRune) >= 0 || strings.Contains(raw, "#") {
+		return "", errors.New(errNamespacedEndpoint)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !isPermittedNamespacedURL(parsed) {
+		return "", errors.New(errNamespacedEndpoint)
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" {
+		return "", errors.New(errNamespacedEndpoint)
+	}
+	return host, nil
+}
+
+func isPermittedNamespacedURL(parsed *url.URL) bool {
+	if parsed.Scheme != "https" || parsed.User != nil {
+		return false
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery {
+		return false
+	}
+	return parsed.Path == "" || parsed.Path == "/"
+}
+
+func isInvalidURLRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.IsSpace(r)
+}
+
+func isForbiddenIP(addr netip.Addr) bool {
+	if addr.Zone() != "" {
+		return true
+	}
+	addr = addr.Unmap()
+	if isNonPublicIP(addr) {
+		return true
+	}
+	for _, prefix := range restrictedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonPublicIP(addr netip.Addr) bool {
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() {
+		return true
+	}
+	return addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified()
+}
+
+func isForbiddenHostname(host string) bool {
+	if host == "localhost" || host == "metadata.google.internal" || host == "metadata.goog" {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".cluster.local", ".svc"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return !hasAlphabeticTLD(host)
+}
+
+func hasAlphabeticTLD(host string) bool {
+	dot := strings.LastIndexByte(host, '.')
+	if dot <= 0 || dot == len(host)-1 {
+		return false
+	}
+	tld := host[dot+1:]
+	if len(tld) < 2 {
+		return false
+	}
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < 'a' || tld[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesHostAllowlist(host, allowlist string) bool {
+	if strings.TrimSpace(allowlist) == "" {
+		return true
+	}
+	for _, rawEntry := range strings.Split(allowlist, ",") {
+		entry := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawEntry), "."))
+		if entry == "" {
+			continue
+		}
+		if strings.HasPrefix(entry, ".") {
+			if strings.HasSuffix(host, entry) && len(host) > len(entry) {
+				return true
+			}
+			continue
+		}
+		if host == entry {
+			return true
+		}
+	}
+	return false
 }

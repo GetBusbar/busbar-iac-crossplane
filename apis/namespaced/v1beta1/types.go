@@ -77,6 +77,18 @@ type ProviderConfigUsageList struct {
 
 // +kubebuilder:object:root=true
 
+// A ClusterProviderConfigSpec defines the desired state of a ClusterProviderConfig.
+type ClusterProviderConfigSpec struct {
+	// Credentials required to authenticate to this provider.
+	Credentials ProviderCredentials `json:"credentials"`
+
+	// AllowedNamespaces restricts which namespaces' managed resources may reference
+	// this ClusterProviderConfig. When omitted or empty, no namespace is permitted
+	// (deny by default). Include "*" to permit all namespaces explicitly.
+	// +optional
+	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+}
+
 // A ClusterProviderConfig configures the busbar provider.
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
@@ -86,8 +98,8 @@ type ClusterProviderConfig struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   ProviderConfigSpec   `json:"spec"`
-	Status ProviderConfigStatus `json:"status,omitempty"`
+	Spec   ClusterProviderConfigSpec `json:"spec"`
+	Status ProviderConfigStatus      `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

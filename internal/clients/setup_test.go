@@ -40,6 +40,13 @@ func secretCredentials(namespace string) namespacedv1beta1.ProviderConfigSpec {
 	}}
 }
 
+func clusterSecretCredentials(namespace string, allowedNamespaces ...string) namespacedv1beta1.ClusterProviderConfigSpec {
+	return namespacedv1beta1.ClusterProviderConfigSpec{
+		Credentials:       secretCredentials(namespace).Credentials,
+		AllowedNamespaces: allowedNamespaces,
+	}
+}
+
 func newClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -158,7 +165,7 @@ func TestSetupNamespacedProviderConfigReadsOnlyItsOwnNamespace(t *testing.T) {
 }
 
 func TestSetupClusterProviderConfigKeepsSecretNamespace(t *testing.T) {
-	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: secretCredentials("crossplane-system")}
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: clusterSecretCredentials("crossplane-system", testTeamA)}
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-3"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	c := newClient(t, pc, credentialSecret("crossplane-system", "admin"), credentialSecret(testTeamA, "team-a-token"))
@@ -243,9 +250,12 @@ func TestSetupLegacyProviderConfigWithoutCredentials(t *testing.T) {
 func TestSetupSharedProviderConfigWithoutCredentials(t *testing.T) {
 	pc := &namespacedv1beta1.ClusterProviderConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: testShared},
-		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
-			Source: xpv1.CredentialsSourceNone,
-		}},
+		Spec: namespacedv1beta1.ClusterProviderConfigSpec{
+			Credentials: namespacedv1beta1.ProviderCredentials{
+				Source: xpv1.CredentialsSourceNone,
+			},
+			AllowedNamespaces: []string{testTeamA},
+		},
 	}
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-none-shared"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
@@ -318,7 +328,7 @@ func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
 // Cluster-owned configurations keep the Terraform provider's environment
 // defaults for unset credential fields.
 func TestSetupClusterProviderConfigAllowsPartialCredentials(t *testing.T) {
-	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: secretCredentials("crossplane-system")}
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: clusterSecretCredentials("crossplane-system", testTeamA)}
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-partial"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	secret := credentialSecret("crossplane-system", "")
@@ -330,7 +340,7 @@ func TestSetupClusterProviderConfigAllowsPartialCredentials(t *testing.T) {
 }
 
 func TestSetupRejectsEmptyCredentialSecret(t *testing.T) {
-	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: secretCredentials("crossplane-system")}
+	pc := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}, Spec: clusterSecretCredentials("crossplane-system", testTeamA)}
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-empty-secret"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	secret := credentialSecret("crossplane-system", "")
@@ -366,4 +376,110 @@ func TestSetupReportsUsageTrackingErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetupClusterProviderConfigEnforcesAllowedNamespaces(t *testing.T) {
+	for name, tc := range map[string]struct {
+		allowed []string
+		wantErr bool
+	}{
+		"omitted denies by default": {allowed: nil, wantErr: true},
+		"empty denies by default":   {allowed: []string{}, wantErr: true},
+		"other namespace denied":    {allowed: []string{"team-b"}, wantErr: true},
+		"exact namespace allowed":   {allowed: []string{"team-b", testTeamA}, wantErr: false},
+		"wildcard allowed":          {allowed: []string{"*"}, wantErr: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pc := &namespacedv1beta1.ClusterProviderConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: testShared},
+				Spec:       clusterSecretCredentials("crossplane-system", tc.allowed...),
+			}
+			mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-ns-guard"}}
+			mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
+			c := newClient(t, pc, credentialSecret("crossplane-system", "admin"))
+
+			_, err := setup(t, c, mg)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), errNamespaceNotAllowed) {
+					t.Fatalf("setup error = %v; want %q", err, errNamespaceNotAllowed)
+				}
+				usages := &namespacedv1beta1.ProviderConfigUsageList{}
+				if listErr := c.List(context.Background(), usages, client.InNamespace(testTeamA)); listErr != nil {
+					t.Fatal(listErr)
+				}
+				if len(usages.Items) != 0 {
+					t.Fatalf("unauthorized namespace recorded usage: %#v", usages.Items)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for allowed namespace: %v", err)
+			}
+		})
+	}
+}
+
+func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
+	mg := func() resource.Managed {
+		m := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-ssrf"}}
+		m.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: "ProviderConfig", Name: testDefault})
+		return m
+	}
+	rejected := []string{
+		"http://busbar.test",
+		"https://127.0.0.1:8081",
+		"https://[::1]:8081",
+		"https://169.254.169.254",
+		"https://[::ffff:169.254.169.254]",
+		"https://10.96.0.1:443",
+		"https://172.16.0.5:8081",
+		"https://192.168.1.10:8081",
+		"https://100.64.0.1:8081",
+		"https://[fd00::1]:8081",
+		"https://[fe80::1]:8081",
+		"https://0.0.0.0:8081",
+		"https://localhost:8081",
+		"https://api.localhost:8081",
+		"https://kubernetes",
+		"https://kubernetes.default.svc",
+		"https://busbar.default.svc.cluster.local",
+		"https://busbar.local",
+		"https://metadata.google.internal",
+		"https://0177.0.0.1",
+		"https://2130706433",
+		"https://127.1",
+		"https://user:pass@busbar.test",
+		"https://busbar.test?foo=bar",
+		"https://busbar.test#frag",
+		"https://busbar.test/admin",
+	}
+	for _, endpoint := range rejected {
+		t.Run("reject "+endpoint, func(t *testing.T) {
+			pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)}
+			secret := credentialSecret(testTeamA, "tok")
+			secret.Data["credentials"] = []byte(`{"endpoint":"` + endpoint + `","token":"tok"}`)
+			if _, err := setup(t, newClient(t, pc, secret), mg()); err == nil || !strings.Contains(err.Error(), errNamespacedEndpoint) {
+				t.Fatalf("endpoint %q error = %v; want %q", endpoint, err, errNamespacedEndpoint)
+			}
+		})
+	}
+
+	t.Run("allowlist restricts allowed hosts", func(t *testing.T) {
+		t.Setenv(envAllowedEndpointHosts, "gateway.example.com, .busbar.test")
+		pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)}
+		for _, allowed := range []string{"https://gateway.example.com:8081", "https://prod.busbar.test"} {
+			secret := credentialSecret(testTeamA, "tok")
+			secret.Data["credentials"] = []byte(`{"endpoint":"` + allowed + `","token":"tok"}`)
+			if _, err := setup(t, newClient(t, pc, secret), mg()); err != nil {
+				t.Fatalf("allowed endpoint %q rejected: %v", allowed, err)
+			}
+		}
+		for _, denied := range []string{"https://evil.example.com", "https://busbar.test", "https://notbusbar.test"} {
+			secret := credentialSecret(testTeamA, "tok")
+			secret.Data["credentials"] = []byte(`{"endpoint":"` + denied + `","token":"tok"}`)
+			if _, err := setup(t, newClient(t, pc, secret), mg()); err == nil || !strings.Contains(err.Error(), errNamespacedEndpoint) {
+				t.Fatalf("denied endpoint %q error = %v; want %q", denied, err, errNamespacedEndpoint)
+			}
+		}
+	})
 }
