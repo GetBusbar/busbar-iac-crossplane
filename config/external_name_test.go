@@ -27,6 +27,11 @@ func TestHookExternalName(t *testing.T) {
 func TestProvidersApplyExternalNames(t *testing.T) {
 	for name, p := range map[string]*ujconfig.Provider{testScopeCluster: GetProvider(), testScopeNamespaced: GetProviderNamespaced()} {
 		t.Run(name, func(t *testing.T) {
+			for _, kind := range []string{"busbar_hook", "busbar_virtual_key", "busbar_config"} {
+				if p.Resources[kind].UseAsync {
+					t.Fatalf("%s must finish Terraform operations before releasing the reconcile worker", kind)
+				}
+			}
 			hook := p.Resources["busbar_hook"].ExternalName
 			if hook.GetExternalNameFn == nil {
 				t.Fatal("hook external name not configured")
@@ -41,5 +46,17 @@ func TestProvidersApplyExternalNames(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConfigRecordsOnlyTheSingletonIdentity(t *testing.T) {
+	e := ExternalNameConfigs["busbar_config"]
+	for _, input := range []any{nil, "", "other"} {
+		if _, err := e.GetExternalNameFn(map[string]any{"id": input}); err == nil {
+			t.Fatalf("invalid Config identity %v accepted", input)
+		}
+	}
+	if got, err := e.GetExternalNameFn(map[string]any{"id": "config"}); err != nil || got != "config" {
+		t.Fatalf("Config external name = %q, %v", got, err)
 	}
 }

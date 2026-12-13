@@ -1,0 +1,256 @@
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+	xpresource "github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	"github.com/crossplane/upjet/v2/pkg/config"
+	"github.com/crossplane/upjet/v2/pkg/resource"
+	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
+	"github.com/crossplane/upjet/v2/pkg/terraform"
+	kexec "k8s.io/utils/exec"
+
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
+)
+
+const (
+	stateFilename = "terraform.tfstate"
+	mainFilename  = "main.tf.json"
+	configKind    = "busbar_config"
+)
+
+// WorkspaceStore generates and initializes synchronous Terraform workspaces.
+type WorkspaceStore struct {
+	log        logging.Logger
+	flags      *feature.Flags
+	disableCLI bool
+}
+
+func NewWorkspaceStore(log logging.Logger, flags *feature.Flags) *WorkspaceStore {
+	return &WorkspaceStore{log: log, flags: flags}
+}
+
+// DisableCLI enables file production without Terraform subprocesses in tests.
+func (s *WorkspaceStore) DisableCLI() {
+	s.disableCLI = true
+}
+
+func workspaceDir(obj xpresource.Object) string {
+	return filepath.Join(os.TempDir(), string(obj.GetUID()))
+}
+
+func (s *WorkspaceStore) Remove(obj xpresource.Object) error {
+	if obj.GetUID() == "" {
+		return errors.New("workspace requires a resource UID")
+	}
+	return os.RemoveAll(workspaceDir(obj))
+}
+
+func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretClient, tr resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (*terraform.Workspace, error) {
+	dir, err := s.prepare(ctx, secrets, tr, setup, cfg)
+	if err != nil {
+		return nil, err
+	}
+	proxy := setup.ClientMetadata[clients.NamespaceOwned]
+	executor := clients.TerraformExecutor(proxy)
+	filter := func(output string) string {
+		for _, value := range setup.Configuration {
+			if literal, ok := value.(string); ok && literal != "" {
+				output = strings.ReplaceAll(output, literal, "REDACTED")
+				output = strings.ReplaceAll(output, clients.EscapeTerraformTemplate(literal), "REDACTED")
+			}
+		}
+		return output
+	}
+	if !s.disableCLI {
+		if err := initialize(ctx, executor, dir, setup.Requirement.Version); err != nil {
+			return nil, err
+		}
+	}
+	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(filter)), nil
+}
+
+func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretClient, original resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (string, error) {
+	if original.GetUID() == "" {
+		return "", errors.New("workspace requires a resource UID")
+	}
+	tr, ok := original.DeepCopyObject().(resource.Terraformed)
+	if !ok {
+		return "", errors.New("cannot copy terraformed resource")
+	}
+	tr.SetName(terraformLabel(tr.GetName()))
+	if !s.flags.Enabled(feature.EnableBetaManagementPolicies) {
+		clearSensitiveInit(tr)
+	}
+	if meta.WasDeleted(tr) {
+		clearDeletionSecrets(tr)
+	}
+	dir := workspaceDir(tr)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	_, hasID := cfg.TerraformResource.Schema["id"]
+	producer, err := terraform.NewFileProducer(ctx, secrets, dir, tr, setup, cfg, terraform.WithFileProducerFeatures(s.flags), terraform.WithHasIDAttribute(hasID))
+	if err != nil {
+		return "", err
+	}
+	if err := prepareState(ctx, producer, tr, setup.Version); err != nil {
+		return "", err
+	}
+	return dir, writeMainTF(dir, producer)
+}
+
+func prepareState(ctx context.Context, producer *terraform.FileProducer, tr resource.Terraformed, version string) error {
+	path := filepath.Join(producer.Dir, stateFilename)
+	state, err := readState(path)
+	if err != nil {
+		return err
+	}
+	externalName := meta.GetExternalName(tr)
+	if tr.GetTerraformResourceType() == configKind {
+		state, err = normalizeConfigState(state, externalName)
+		if err != nil {
+			return err
+		}
+	}
+	if state.GetAttributes() != nil {
+		return nil
+	}
+	if externalName != "" && !meta.WasDeleted(tr) {
+		return producer.EnsureTFState(ctx, externalName)
+	}
+	state.TerraformVersion = version
+	state.Lineage = string(tr.GetUID())
+	return writeJSON(path, state)
+}
+
+func normalizeConfigState(state *tfjson.StateV4, externalName string) (*tfjson.StateV4, error) {
+	if externalName != "" && externalName != "config" {
+		return nil, errors.New("Config adoption requires external-name: config")
+	}
+	if state.GetAttributes() == nil {
+		return state, nil
+	}
+	var attributes struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(state.GetAttributes(), &attributes); err != nil {
+		return nil, err
+	}
+	if attributes.ID == "" {
+		return tfjson.NewStateV4(), nil
+	}
+	// Preserve state from an apply whose annotation update was interrupted.
+	return state, nil
+}
+
+func readState(path string) (*tfjson.StateV4, error) {
+	state := tfjson.NewStateV4()
+	data, err := os.ReadFile(path) //nolint:gosec // path is the state file of the managed resource's UID workspace
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return state, json.Unmarshal(data, state)
+}
+
+func writeMainTF(dir string, producer *terraform.FileProducer) error {
+	main := producer.BuildMainTF()
+	main["provider"] = terraformLiterals(main["provider"])
+	main["resource"] = terraformLiterals(main["resource"])
+	return writeJSON(filepath.Join(dir, mainFilename), main)
+}
+
+func writeJSON(path string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".terraform-json-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name()) //nolint:errcheck // renamed on success
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func terraformLiterals(value any) any {
+	switch v := value.(type) {
+	case string:
+		return clients.EscapeTerraformTemplate(v)
+	case terraform.ProviderConfiguration:
+		return terraformLiterals(map[string]any(v))
+	case map[string]any:
+		result := make(map[string]any, len(v))
+		for k, element := range v {
+			result[clients.EscapeTerraformTemplate(k)] = terraformLiterals(element)
+		}
+		return result
+	case []any:
+		result := make([]any, len(v))
+		for i, element := range v {
+			result[i] = terraformLiterals(element)
+		}
+		return result
+	case []string:
+		result := make([]string, len(v))
+		for i, element := range v {
+			result[i] = clients.EscapeTerraformTemplate(element)
+		}
+		return result
+	default:
+		return value
+	}
+}
+
+var terraformIdentifier = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]*$`)
+
+func terraformLabel(name string) string {
+	if terraformIdentifier.MatchString(name) {
+		return name
+	}
+	return fmt.Sprintf("_resource_%x", sha256.Sum256([]byte(name)))
+}
+
+func initialize(ctx context.Context, executor kexec.Interface, dir, version string) error {
+	path := filepath.Join(dir, ".busbar-provider-version")
+	current, err := os.ReadFile(path)
+	if err == nil && string(current) == version {
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	args := []string{"init", "-input=false"}
+	if err == nil {
+		args = append(args, "-upgrade")
+	}
+	if _, err := runTerraform(ctx, executor, dir, args...); err != nil {
+		return fmt.Errorf("initialize Terraform workspace: %w", err)
+	}
+	return os.WriteFile(path, []byte(version), 0o600)
+}
+
+func runTerraform(ctx context.Context, executor kexec.Interface, dir string, args ...string) ([]byte, error) {
+	cmd := executor.CommandContext(ctx, "terraform", args...)
+	cmd.SetEnv(os.Environ())
+	cmd.SetDir(dir)
+	return cmd.CombinedOutput()
+}

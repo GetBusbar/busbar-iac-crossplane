@@ -8,6 +8,8 @@ metadata:
   name: app
   namespace: crossplane-system
 spec:
+  writeConnectionSecretToRef:
+    name: app-connection
   forProvider:
     allowedPools:
     - smart

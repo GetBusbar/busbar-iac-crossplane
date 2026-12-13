@@ -13,6 +13,9 @@ import (
 	v1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 )
 
+// +kubebuilder:validation:XValidation:rule="has(self.kind) == has(oldSelf.kind) && (!has(self.kind) || self.kind == oldSelf.kind)",message="kind is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)",message="prompt is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.user) == has(oldSelf.user) && (!has(self.user) || self.user == oldSelf.user)",message="user is immutable. Replace the managed resource to change it."
 type HookInitParameters struct {
 
 	// (Boolean) Whether this hook is the default for its stage. Defaults to false.
@@ -23,8 +26,8 @@ type HookInitParameters struct {
 	// Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
 	Global *bool `json:"global,omitempty" tf:"global,omitempty"`
 
-	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; changing it replaces the hook.
-	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; changing it replaces the hook.
+	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	Kind *string `json:"kind,omitempty" tf:"kind,omitempty"`
 
 	// (String) Signed hook plugin name or alias installed on the gateway.
@@ -47,8 +50,8 @@ type HookInitParameters struct {
 	// Ordering priority within a stage. Defaults to 0.
 	Priority *float64 `json:"priority,omitempty" tf:"priority,omitempty"`
 
-	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; changing it replaces the hook. (rw is invalid on a tap.)
-	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; changing it replaces the hook. (rw is invalid on a tap.)
+	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// hook settings as a JSON object string (<= 64KiB, <= 256 keys). Defaults to {}.
@@ -63,8 +66,8 @@ type HookInitParameters struct {
 	// Per-call timeout in milliseconds. Defaults to 1.
 	TimeoutMs *float64 `json:"timeoutMs,omitempty" tf:"timeout_ms,omitempty"`
 
-	// identity access grant: no or ro. Defaults to no. Immutable grant; changing it replaces the hook.
-	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; changing it replaces the hook.
+	// identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -84,8 +87,8 @@ type HookObservation struct {
 
 	ID *string `json:"id,omitempty" tf:"id,omitempty"`
 
-	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; changing it replaces the hook.
-	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; changing it replaces the hook.
+	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	Kind *string `json:"kind,omitempty" tf:"kind,omitempty"`
 
 	// (String) Signed hook plugin name or alias installed on the gateway.
@@ -108,8 +111,8 @@ type HookObservation struct {
 	// Ordering priority within a stage. Defaults to 0.
 	Priority *float64 `json:"priority,omitempty" tf:"priority,omitempty"`
 
-	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; changing it replaces the hook. (rw is invalid on a tap.)
-	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; changing it replaces the hook. (rw is invalid on a tap.)
+	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -120,8 +123,8 @@ type HookObservation struct {
 	// Per-call timeout in milliseconds. Defaults to 1.
 	TimeoutMs *float64 `json:"timeoutMs,omitempty" tf:"timeout_ms,omitempty"`
 
-	// identity access grant: no or ro. Defaults to no. Immutable grant; changing it replaces the hook.
-	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; changing it replaces the hook.
+	// identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -129,6 +132,9 @@ type HookObservation struct {
 	Webhook *string `json:"webhook,omitempty" tf:"webhook,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="has(self.kind) == has(oldSelf.kind) && (!has(self.kind) || self.kind == oldSelf.kind)",message="kind is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)",message="prompt is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.user) == has(oldSelf.user) && (!has(self.user) || self.user == oldSelf.user)",message="user is immutable. Replace the managed resource to change it."
 type HookParameters struct {
 
 	// (Boolean) Whether this hook is the default for its stage. Defaults to false.
@@ -141,8 +147,8 @@ type HookParameters struct {
 	// +kubebuilder:validation:Optional
 	Global *bool `json:"global,omitempty" tf:"global,omitempty"`
 
-	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; changing it replaces the hook.
-	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; changing it replaces the hook.
+	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
 	Kind *string `json:"kind,omitempty" tf:"kind,omitempty"`
 
@@ -171,8 +177,8 @@ type HookParameters struct {
 	// +kubebuilder:validation:Optional
 	Priority *float64 `json:"priority,omitempty" tf:"priority,omitempty"`
 
-	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; changing it replaces the hook. (rw is invalid on a tap.)
-	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; changing it replaces the hook. (rw is invalid on a tap.)
+	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
 	// +kubebuilder:validation:Optional
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
@@ -191,8 +197,8 @@ type HookParameters struct {
 	// +kubebuilder:validation:Optional
 	TimeoutMs *float64 `json:"timeoutMs,omitempty" tf:"timeout_ms,omitempty"`
 
-	// identity access grant: no or ro. Defaults to no. Immutable grant; changing it replaces the hook.
-	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; changing it replaces the hook.
+	// identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
@@ -203,6 +209,7 @@ type HookParameters struct {
 }
 
 // HookSpec defines the desired state of Hook
+// +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.kind) && !has(self.initProvider.prompt) && !has(self.initProvider.user) : !has(oldSelf.initProvider.kind) && !has(oldSelf.initProvider.prompt) && !has(oldSelf.initProvider.user))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type HookSpec struct {
 	v1.ResourceSpec `json:",inline"`
 	ForProvider     HookParameters `json:"forProvider"`
@@ -229,7 +236,7 @@ type HookStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
 
-// Hook is the Schema for the Hooks API. A routing hook backed by an installed signed plugin (POST/GET/PUT/DELETE /api/v1/admin/hooks). The grant fields kind, prompt, and user are immutable; changing them replaces the hook. Settings are sensitive and write-only on current gateways; import cannot recover them.
+// Hook is the Schema for the Hooks API. A routing hook backed by an installed signed plugin (POST/GET/PUT/DELETE /api/v1/admin/hooks). The grant fields kind, prompt, and user are immutable; replace the managed resource to change them. Settings are sensitive and write-only on current gateways; import cannot recover them.
 // +kubebuilder:printcolumn:name="SYNCED",type="string",JSONPath=".status.conditions[?(@.type=='Synced')].status"
 // +kubebuilder:printcolumn:name="READY",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="EXTERNAL-NAME",type="string",JSONPath=".metadata.annotations.crossplane\\.io/external-name"

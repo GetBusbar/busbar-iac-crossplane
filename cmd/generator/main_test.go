@@ -119,8 +119,8 @@ func TestScraperUsesExportedProviderWorkingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(string(generate), "\n") {
-		if strings.HasPrefix(line, "//go:generate ") && strings.Contains(line, "/cmd/scraper ") {
-			if !strings.Contains(line, "-r ${"+checkout+"}/${TERRAFORM_DOCS_PATH}") {
+		if strings.HasPrefix(line, "//go:generate ") && strings.Contains(line, "scripts/generate.sh ") {
+			if !strings.Contains(line, "${"+checkout+"}/${TERRAFORM_DOCS_PATH}") {
 				t.Fatalf("scraper must read the exported checkout rather than assume .work: %s", line)
 			}
 			return

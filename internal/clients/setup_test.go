@@ -31,7 +31,7 @@ func credentialSecret(namespace, token string) *corev1.Secret {
 }
 
 func secretCredentials(namespace string) namespacedv1beta1.ProviderConfigSpec {
-	return namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
+	return namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.NamespacedProviderCredentials{
 		Source: xpv1.CredentialsSourceSecret,
 		CommonCredentialSelectors: xpv1.CommonCredentialSelectors{SecretRef: &xpv1.SecretKeySelector{
 			SecretReference: xpv1.SecretReference{Name: "busbar-creds", Namespace: namespace},
@@ -42,7 +42,7 @@ func secretCredentials(namespace string) namespacedv1beta1.ProviderConfigSpec {
 
 func clusterSecretCredentials(namespace string, allowedNamespaces ...string) namespacedv1beta1.ClusterProviderConfigSpec {
 	return namespacedv1beta1.ClusterProviderConfigSpec{
-		Credentials:       secretCredentials(namespace).Credentials,
+		Credentials:       namespacedv1beta1.ProviderCredentials(secretCredentials(namespace).Credentials),
 		AllowedNamespaces: allowedNamespaces,
 	}
 }
@@ -81,7 +81,7 @@ func (c clusterScopeClient) Get(ctx context.Context, key client.ObjectKey, obj c
 
 func setup(t *testing.T, c client.Client, mg resource.Managed) (map[string]any, error) {
 	t.Helper()
-	ps, err := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0")(context.Background(), c, mg)
+	ps, err := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", c, "http://127.0.0.1:1")(context.Background(), c, mg)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +141,7 @@ func TestSetupClusterScopedErrors(t *testing.T) {
 }
 
 func TestSetupNamespacedProviderConfigReadsOnlyItsOwnNamespace(t *testing.T) {
+	t.Setenv(envAllowedEndpointHosts, "")
 	// The ProviderConfig names another namespace's Secret; the provider must
 	// read the Secret of the same name from the managed resource's namespace.
 	pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials("team-b")}
@@ -202,7 +203,7 @@ func TestSetupNamespacedErrors(t *testing.T) {
 		}, want: errExtractCredentials},
 		// A Secret source without a reference must fail, not dereference nil.
 		"missing secret reference": {mg: ref(testProviderConfig, testDefault), objects: []client.Object{
-			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: xpv1.CredentialsSourceSecret}}},
+			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.NamespacedProviderCredentials{Source: xpv1.CredentialsSourceSecret}}},
 		}, want: ""},
 		"invalid credentials": {mg: ref(testProviderConfig, testDefault), objects: []client.Object{
 			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)},
@@ -276,7 +277,7 @@ func TestSetupSharedProviderConfigWithoutCredentials(t *testing.T) {
 func TestSetupNamespacedProviderConfigRejectsNoCredentials(t *testing.T) {
 	pc := &namespacedv1beta1.ProviderConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA},
-		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
+		Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.NamespacedProviderCredentials{
 			Source: xpv1.CredentialsSourceNone,
 		}},
 	}
@@ -305,7 +306,7 @@ func TestSetupNamespacedProviderConfigRejectsProcessCredentials(t *testing.T) {
 		t.Run(string(name), func(t *testing.T) {
 			pc := &namespacedv1beta1.ProviderConfig{
 				ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA},
-				Spec:       namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{Source: name, CommonCredentialSelectors: selectors}},
+				Spec:       namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.NamespacedProviderCredentials{Source: name, CommonCredentialSelectors: selectors}},
 			}
 			want := "credential source " + string(name) + " requires a cluster-scoped provider configuration"
 			if _, err := setup(t, newClient(t, pc), mg()); err == nil || err.Error() != want {

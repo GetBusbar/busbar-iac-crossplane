@@ -3,6 +3,10 @@ package main
 import (
 	"errors"
 	"time"
+
+	xpcontroller "github.com/crossplane/crossplane-runtime/v2/pkg/controller"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
 )
 
 func validateMetricInterval(interval time.Duration) error {
@@ -16,7 +20,21 @@ func validateMaxReconcileRate(rate int) error {
 	if rate <= 0 {
 		return errors.New("max-reconcile-rate must be greater than zero")
 	}
+	if rate > 1024 {
+		return errors.New("max-reconcile-rate must be at most 1024")
+	}
 	return nil
+}
+
+func recorderOptions(address string, interval time.Duration, mr *managed.MRMetricRecorder, state *statemetrics.MRStateMetrics) *xpcontroller.MetricOptions {
+	if address == "0" {
+		return nil
+	}
+	return &xpcontroller.MetricOptions{
+		PollStateMetricInterval: interval,
+		MRMetrics:               mr,
+		MRStateMetrics:          state,
+	}
 }
 
 // crossplaneCertsDir returns the TLS certificates directory Crossplane provides

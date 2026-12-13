@@ -1,3 +1,7 @@
-# Only the checkout's pool guard receives this fallback on protected refs.
+# The protected-ref include pins every check job to its protected runner pool.
+go-check:
+  tags: ["native-protected"]
+ci-checks:
+  tags: ["native-protected"]
 ci-pool-tags:
-  variables: {BUSBAR_POOL_SUFFIX: "-protected"}
+  tags: ["nix-protected"]

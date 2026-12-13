@@ -115,6 +115,20 @@ spec:
                 required:
                 - source
                 type: object
+              deletionGrants:
+                description: DeletionGrants allow deletion of specific existing external identities.
+                items:
+                  description: DeletionGrant identifies a managed resource UID and its approved external identity.
+                  properties:
+                    externalName:
+                      type: string
+                    resourceUID:
+                      type: string
+                  required:
+                  - externalName
+                  - resourceUID
+                  type: object
+                type: array
             required:
             - credentials
             type: object

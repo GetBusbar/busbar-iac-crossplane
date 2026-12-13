@@ -13,8 +13,21 @@ static SERIAL: Mutex<()> = Mutex::new(());
 // from stdin, and keeps what is applied.
 const FAKE_KUBECTL: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$CALL_LOG"
-if [ "$1" = apply ]; then cat >> "$MANIFEST_LOG"; fi
-case " $* " in *' create secret '*) printf 'secret-data: '; cat; printf '\n';; esac
+namespace=default
+if [ "$1" = -n ]; then namespace=$2; shift 2; fi
+if [ "$1" = apply ]; then
+    printf '%s\n' '---' >> "$MANIFEST_LOG"
+    cat >> "$MANIFEST_LOG"
+fi
+if [ "$1 $2 $3" = 'create secret generic' ]; then
+    name=$4
+    shift 4
+    key=${1#--from-file=}
+    key=${key%%=*}
+    printf 'kind: Secret\nmetadata:\n  name: %s\n  namespace: %s\nstringData:\n  %s: ' "$name" "$namespace" "$key"
+    cat
+    printf '\n'
+fi
 "#;
 
 struct Scratch(PathBuf);
@@ -83,7 +96,32 @@ fn credentials_stay_off_the_command_line() {
     assert!(manifests.contains("credential-sentinel"));
     assert!(calls.contains("create secret generic provider-secret"));
     assert!(calls.contains("--from-file=credentials=/dev/stdin"));
-    // Both provider configs read the key the Secret is created with.
-    assert_eq!(manifests.matches("name: provider-secret").count(), 2);
-    assert_eq!(manifests.matches("key: credentials").count(), 2);
+    let mut documents = manifests.split("---\n").filter(|doc| !doc.is_empty());
+    let secret = documents.next().unwrap();
+    let name = manifest_value(secret, "  name:");
+    let namespace = manifest_value(secret, "  namespace:");
+    let key = secret
+        .split_once("stringData:\n")
+        .unwrap()
+        .1
+        .split_once(':')
+        .unwrap()
+        .0
+        .trim();
+    let configs = documents.collect::<Vec<_>>();
+    assert_eq!(configs.len(), 2);
+    for config in configs {
+        let (_, reference) = config.split_once("    secretRef:\n").unwrap();
+        assert_eq!(manifest_value(reference, "      name:"), name);
+        assert_eq!(manifest_value(reference, "      namespace:"), namespace);
+        assert_eq!(manifest_value(reference, "      key:"), key);
+    }
+}
+
+fn manifest_value<'a>(document: &'a str, field: &str) -> &'a str {
+    document
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap()
+        .trim()
 }

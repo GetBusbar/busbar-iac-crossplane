@@ -23,13 +23,16 @@ func Configure(p *ujconfig.Provider) {
 	p.AddResourceConfigurator(VirtualKeyResource, func(r *ujconfig.Resource) {
 		r.ShortGroup = Group
 		r.Kind = "VirtualKey"
+		r.UseAsync = false
 	})
 	p.AddResourceConfigurator(HookResource, func(r *ujconfig.Resource) {
 		r.ShortGroup = Group
 		r.Kind = "Hook"
+		r.UseAsync = false
 	})
 	p.AddResourceConfigurator(ConfigResource, func(r *ujconfig.Resource) {
 		r.ShortGroup = Group
 		r.Kind = "Config"
+		r.UseAsync = false
 	})
 }

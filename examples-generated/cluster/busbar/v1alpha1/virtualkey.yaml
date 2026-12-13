@@ -7,6 +7,9 @@ metadata:
     testing.upbound.io/example-name: app
   name: app
 spec:
+  writeConnectionSecretToRef:
+    name: app-connection
+    namespace: crossplane-system
   forProvider:
     allowedPools:
     - smart

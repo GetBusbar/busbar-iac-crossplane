@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+provider_source=${1:?missing Terraform provider source}
+provider_docs=${2:?missing Terraform provider docs path}
+root=$(cd "$(dirname "$0")/.." && pwd)
+stage=$(mktemp -d "${TMPDIR:-/tmp}/busbar-generation.XXXXXXXX")
+outputs=(apis internal/controller package/crds examples-generated config/provider-metadata.yaml config/schema.json)
+published=()
+
+cleanup() {
+    result=$?
+    trap - EXIT
+    if [ "$result" -ne 0 ]; then
+        for output in "${published[@]-}"; do
+            [ -n "$output" ] || continue
+            if [ -e "$stage/previous/$output" ]; then
+                rm -rf "$root/$output"
+                mv "$stage/previous/$output" "$root/$output" || {
+                    printf 'Could not restore %s. Backup is at %s\n' "$output" "$stage/previous/$output" >&2
+                    exit 1
+                }
+            fi
+        done
+    fi
+    rm -rf "$stage"
+    exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+cp -R "$root/apis" "$root/cmd" "$root/config" "$root/hack" "$root/internal" "$root/go.mod" "$root/go.sum" "$stage/"
+if [ -n "${TERRAFORM_PROVIDER_SCHEMA:-}" ]; then
+    cp "$TERRAFORM_PROVIDER_SCHEMA" "$stage/config/schema.json"
+fi
+mkdir -p "$stage/package/crds"
+find "$stage/apis" -iname 'zz_*' ! -iname 'zz_generated.managed*.go' -delete
+find "$stage/internal/controller" -iname 'zz_*' -delete
+find "$stage/apis" "$stage/internal/controller" -type d -empty -delete
+
+(
+    cd "$stage/apis"
+    go run github.com/crossplane/upjet/v2/cmd/scraper -n "$provider_source" -r "$provider_docs" -o ../config/provider-metadata.yaml
+    go run ../cmd/generator ..
+    go run -tags generate sigs.k8s.io/controller-tools/cmd/controller-gen object:headerFile=../hack/boilerplate.go.txt paths=./... crd:allowDangerousTypes=true,crdVersions=v1 output:artifacts:config=../package/crds
+    go run -tags generate github.com/crossplane/crossplane-tools/cmd/angryjet generate-methodsets --header-file=../hack/boilerplate.go.txt ./...
+)
+
+for output in "${outputs[@]}"; do
+    test -e "$stage/$output"
+    mkdir -p "$stage/previous/$(dirname "$output")"
+done
+for output in "${outputs[@]}"; do
+    published+=("$output")
+    mv "$root/$output" "$stage/previous/$output"
+    mv "$stage/$output" "$root/$output"
+done
