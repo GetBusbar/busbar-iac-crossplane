@@ -31,14 +31,21 @@ func RunInSubprocess(t *testing.T) bool {
 		}
 	}
 	// Execute only the running test image, never a command name or caller-supplied argv[0].
-	// The arguments select one escaped test name; no shell interprets them.
+	// Go splits -test.run on "/" and evaluates each component regex independently, so anchor
+	// every component to avoid matching sibling subtests. No shell interprets these arguments.
+	parts := strings.Split(t.Name(), "/")
+	for i, part := range parts {
+		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	runPattern := strings.Join(parts, "/")
 	var output bytes.Buffer
 	cmd := &exec.Cmd{
-		Path:   executable,
-		Args:   []string{executable, "-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.count=1"},
-		Env:    append(env, sentinel+"="+t.Name()),
-		Stdout: &output,
-		Stderr: &output,
+		Path:      executable,
+		Args:      []string{executable, "-test.run=" + runPattern, "-test.count=1"},
+		Env:       append(env, sentinel+"="+t.Name()),
+		Stdout:    &output,
+		Stderr:    &output,
+		WaitDelay: 5 * time.Second,
 	}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("isolated test %s failed to start: %v", t.Name(), err)
