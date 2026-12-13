@@ -36,6 +36,8 @@ kind: ClusterProviderConfig
 metadata:
   name: default
 spec:
+  allowedNamespaces:
+    - default
   credentials:
     source: Secret
     secretRef:

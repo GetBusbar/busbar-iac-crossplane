@@ -49,8 +49,16 @@ spec:
           metadata:
             type: object
           spec:
-            description: A ProviderConfigSpec defines the desired state of a ProviderConfig.
+            description: A ClusterProviderConfigSpec defines the desired state of a ClusterProviderConfig.
             properties:
+              allowedNamespaces:
+                description: |-
+                  AllowedNamespaces restricts which namespaces' managed resources may reference
+                  this ClusterProviderConfig. When omitted or empty, no namespace is permitted
+                  (deny by default). Include "*" to permit all namespaces explicitly.
+                items:
+                  type: string
+                type: array
               credentials:
                 description: Credentials required to authenticate to this provider.
                 properties:
