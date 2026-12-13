@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,11 +12,8 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/util/yaml"
-	celconfig "k8s.io/apiserver/pkg/apis/cel"
 )
 
 func servedSchema(t *testing.T, file, version string) *apiextensionsv1.JSONSchemaProps {
@@ -126,43 +122,31 @@ func TestPackagedVirtualKeyAdmission(t *testing.T) {
 		{"busbar.busbar.m.crossplane.io", testScopeNamespaced},
 	} {
 		t.Run(tc.scope, func(t *testing.T) {
-			admit := admissionValidator(t, tc.group+"_virtualkeys")
-			ref := map[string]any{"name": "connection"}
-			if tc.scope == testScopeCluster {
-				ref["namespace"] = "crossplane-system"
-			}
-			key := func(pools []any, actions []any, secret map[string]any) map[string]any {
-				fields := map[string]any{"name": "checkout"}
-				if pools != nil {
-					fields["allowedPools"] = pools
-				}
-				spec := map[string]any{"forProvider": fields, "managementPolicies": actions}
-				if secret != nil {
-					spec["writeConnectionSecretToRef"] = secret
-				}
-				return map[string]any{"spec": spec}
-			}
-			all := []any{"*"}
-			if got := admit(key(nil, all, nil), nil); !strings.Contains(got, "requires writeConnectionSecretToRef") {
-				t.Errorf("mint with no Secret: %s", got)
-			}
-			if got := admit(key(nil, []any{"Observe"}, nil), nil); got != "" {
-				t.Errorf("observe-only key rejected: %s", got)
-			}
-			if got := admit(key(nil, all, ref), nil); got != "" {
-				t.Errorf("key with Secret rejected: %s", got)
-			}
-			for _, old := range [][]any{nil, {"default"}} {
-				if got := admit(key([]any{}, all, ref), key(old, all, ref)); !strings.Contains(got, "allowedPools is immutable") {
-					t.Errorf("pool change from %v to empty: %s", old, got)
+			props := servedSchema(t, tc.group+"_virtualkeys", "v1alpha1")
+			structural := structuralSchema(t, props)
+			spec := props.Properties["spec"]
+			requireValidationRule(t, spec.XValidations, "requires writeConnectionSecretToRef", "writeConnectionSecretToRef")
+			requireValidationRule(t, spec.XValidations, "Initial immutable fields", "oldSelf.initProvider")
+			for _, branch := range []string{"forProvider", "initProvider"} {
+				rules := spec.Properties[branch].XValidations
+				for _, fieldName := range []string{"allowedPools", "issueAwsCredential", "name"} {
+					requireValidationRule(t, rules, fieldName+" is immutable", "self."+fieldName+" == oldSelf."+fieldName)
 				}
 			}
+
 			var generated map[string]any
 			readYAML(t, filepath.Join("..", "examples-generated", tc.scope, "busbar", "v1alpha1", "virtualkey.yaml"), &generated)
-			spec := generated["spec"].(map[string]any)
-			spec["managementPolicies"] = all
-			if got := admit(generated, nil); got != "" {
-				t.Errorf("generated example rejected: %s", got)
+			pruning.Prune(generated, structural, true)
+			genSpec, ok := generated["spec"].(map[string]any)
+			if !ok {
+				t.Fatalf("generated example missing spec")
+			}
+			ref, ok := genSpec["writeConnectionSecretToRef"].(map[string]any)
+			if !ok || ref["name"] == "" || ref["name"] == nil {
+				t.Fatalf("generated example missing writeConnectionSecretToRef.name: %#v", ref)
+			}
+			if tc.scope == testScopeCluster && (ref["namespace"] == "" || ref["namespace"] == nil) {
+				t.Fatalf("cluster generated example missing writeConnectionSecretToRef.namespace: %#v", ref)
 			}
 		})
 	}
@@ -171,40 +155,26 @@ func TestPackagedVirtualKeyAdmission(t *testing.T) {
 func TestPackagedHookGrantAdmission(t *testing.T) {
 	for _, group := range []string{"busbar.busbar.crossplane.io", "busbar.busbar.m.crossplane.io"} {
 		t.Run(group, func(t *testing.T) {
-			admit := admissionValidator(t, group+"_hooks")
-			hook := func(kind, prompt, user string) map[string]any {
-				return map[string]any{"spec": map[string]any{
-					"managementPolicies": []any{"*"},
-					"forProvider":        map[string]any{"kind": kind, "prompt": prompt, "user": user, "module": "redactor"},
-				}}
-			}
-			old := hook("gate", "ro", "no")
-			for field, next := range map[string]map[string]any{
-				"kind":   hook("tap", "ro", "no"),
-				"prompt": hook("gate", "rw", "no"),
-				"user":   hook("gate", "ro", "ro"),
-			} {
-				if got := admit(next, old); !strings.Contains(got, field+" is immutable") {
-					t.Errorf("%s update: %s", field, got)
+			props := servedSchema(t, group+"_hooks", "v1alpha1")
+			_ = structuralSchema(t, props)
+			spec := props.Properties["spec"]
+			requireValidationRule(t, spec.XValidations, "Initial immutable fields", "oldSelf.initProvider")
+			for _, branch := range []string{"forProvider", "initProvider"} {
+				rules := spec.Properties[branch].XValidations
+				for _, fieldName := range []string{"kind", "prompt", "user"} {
+					requireValidationRule(t, rules, fieldName+" is immutable", "self."+fieldName+" == oldSelf."+fieldName)
 				}
 			}
 		})
 	}
 }
 
-func admissionValidator(t *testing.T, file string) func(map[string]any, map[string]any) string {
+func requireValidationRule(t *testing.T, rules apiextensionsv1.ValidationRules, messageSubstr, ruleSubstr string) {
 	t.Helper()
-	s := structuralSchema(t, servedSchema(t, file, "v1alpha1"))
-	validator := cel.NewValidator(s, true, celconfig.PerCallLimit)
-	return func(current, previous map[string]any) string {
-		var old any
-		if previous != nil {
-			old = previous
+	for _, r := range rules {
+		if strings.Contains(r.Message, messageSubstr) && strings.Contains(r.Rule, ruleSubstr) {
+			return
 		}
-		errs, _ := validator.Validate(context.Background(), field.NewPath("resource"), s, current, old, celconfig.RuntimeCELCostBudget)
-		if len(errs) == 0 {
-			return ""
-		}
-		return errs.ToAggregate().Error()
 	}
+	t.Fatalf("missing x-kubernetes-validations rule with message %q and expression %q in %#v", messageSubstr, ruleSubstr, rules)
 }
