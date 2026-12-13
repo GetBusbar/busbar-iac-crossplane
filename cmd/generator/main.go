@@ -92,8 +92,8 @@ func generatedResourceReplacements(scope string) []replacement {
 		selector = "v1.LocalSecretKeySelector"
 	}
 	oldRule := "|| has(self.forProvider.documentSecretRef)"
-	// 3 config rewrites, 2 presence markers and two listReplacements sets of 4.
-	replacements := make([]replacement, 0, 13)
+	// 3 config rewrites, 2 presence markers, 2 virtualkey setter resets, and two listReplacements sets of 4.
+	replacements := make([]replacement, 0, 15)
 	replacements = append(replacements,
 		replacement{"zz_config_types.go", "DocumentSecretRef " + selector + " `json:\"documentSecretRef\" tf:\"-\"`", "DocumentSecretRef *" + selector + " `json:\"documentSecretRef,omitempty\" tf:\"-\"`", 2},
 		replacement{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},
@@ -102,6 +102,14 @@ func generatedResourceReplacements(scope string) []replacement {
 	for _, field := range []string{"ForProvider", "InitProvider"} {
 		old, new := presenceMarker(field, "DocumentSecretRef", "document")
 		replacements = append(replacements, replacement{"zz_config_terraformed.go", old, new, 1})
+	}
+	for _, setter := range []struct{ target, typ string }{
+		{"tr.Status.AtProvider", "VirtualKeyObservation"},
+		{"tr.Spec.ForProvider", "VirtualKeyParameters"},
+	} {
+		old := "return json.TFParser.Unmarshal(p, &" + setter.target + ")"
+		new := "var next " + setter.typ + "\nif err := json.TFParser.Unmarshal(p, &next); err != nil {\n\treturn err\n}\n" + setter.target + " = next\nreturn nil"
+		replacements = append(replacements, replacement{"zz_virtualkey_terraformed.go", normalize(old), normalize(new), 1})
 	}
 	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "An explicit empty list denies every pool; omission permits all pools.", "")...)
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)

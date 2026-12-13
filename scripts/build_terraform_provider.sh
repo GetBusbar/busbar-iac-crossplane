@@ -34,8 +34,9 @@ if test "$(git -C "${source_dir}" remote get-url origin)" != "${TERRAFORM_PROVID
     echo "${source_dir} is not a checkout of ${TERRAFORM_PROVIDER_REPO}" >&2
     exit 1
 fi
-if test -n "$(git -C "${source_dir}" status --porcelain --untracked-files=normal)"; then
-    echo "${source_dir} has local changes; remove it to rebuild from ${TERRAFORM_PROVIDER_REF}" >&2
+git_status=$(git -C "${source_dir}" status --porcelain --untracked-files=all --ignored=matching)
+if test -n "${git_status}"; then
+    echo "${source_dir} has local or ignored files; remove it to rebuild from ${TERRAFORM_PROVIDER_REF}" >&2
     exit 1
 fi
 if test "$(git -C "${source_dir}" config --get core.sparseCheckout || true)" = true; then

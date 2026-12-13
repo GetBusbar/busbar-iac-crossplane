@@ -15,19 +15,19 @@ case "$lint_version" in
   2.12.1) lint_sha256=393a64ef9b75a5b6c8c8bf8895b8d8208790e6690a43de19a12f3f8bc0e9ad52 ;;
   *) echo "scripts/ci-go-setup.sh: no sha256 pin for golangci-lint ${lint_version:-?} darwin-arm64 (Makefile); add one" >&2; return 1 ;;
 esac
-go_tool=$CI_BUILDS_DIR/go-tool
+go_tool=$CI_BUILDS_DIR/go-tool-${CI_JOB_ID:-$$}
 dl=$CI_PROJECT_DIR/.cache/go/pkg/mod/cache/dl # inside the go archive's GOPATH; Go ignores it
 go_tgz=$dl/go$go_version.darwin-arm64.tar.gz
 lint_tgz=$dl/golangci-lint-$lint_version-darwin-arm64.tar.gz
 mkdir -p "$dl" "$go_tool/golangci-lint"
 find "$dl" -type f ! -name "${go_tgz##*/}" ! -name "${lint_tgz##*/}" -delete # a version bump drops the old archive
 echo "$go_sha256  $go_tgz" | shasum -a 256 -c - >/dev/null 2>&1 || curl -fsSL --retry 3 -o "$go_tgz" "https://go.dev/dl/go$go_version.darwin-arm64.tar.gz"
-echo "$go_sha256  $go_tgz" | shasum -a 256 -c -
+echo "$go_sha256  $go_tgz" | shasum -a 256 -c - || return 1
 tar -C "$go_tool" -xzf "$go_tgz"
 echo "$lint_sha256  $lint_tgz" | shasum -a 256 -c - >/dev/null 2>&1 || curl -fsSL --retry 3 -o "$lint_tgz" "https://github.com/golangci/golangci-lint/releases/download/v$lint_version/golangci-lint-$lint_version-darwin-arm64.tar.gz"
-echo "$lint_sha256  $lint_tgz" | shasum -a 256 -c -
+echo "$lint_sha256  $lint_tgz" | shasum -a 256 -c - || return 1
 tar -C "$go_tool/golangci-lint" -xzf "$lint_tgz" --strip-components=1
 export PATH=$go_tool/go/bin:$go_tool/golangci-lint:$PATH GOTOOLCHAIN=local GOPATH=$CI_PROJECT_DIR/.cache/go GOCACHE=$CI_PROJECT_DIR/.cache/go-build
-export GOLANGCI_LINT_CACHE=$CI_BUILDS_DIR/golangci-lint-cache
+export GOLANGCI_LINT_CACHE=$CI_BUILDS_DIR/golangci-lint-cache-${CI_JOB_ID:-$$}
 go version
 golangci-lint version

@@ -47,7 +47,12 @@ func (tr *VirtualKey) SetObservation(obs map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return json.TFParser.Unmarshal(p, &tr.Status.AtProvider)
+	var next VirtualKeyObservation
+	if err := json.TFParser.Unmarshal(p, &next); err != nil {
+		return err
+	}
+	tr.Status.AtProvider = next
+	return nil
 }
 
 // GetID returns ID of underlying Terraform resource of this VirtualKey
@@ -81,7 +86,12 @@ func (tr *VirtualKey) SetParameters(params map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return json.TFParser.Unmarshal(p, &tr.Spec.ForProvider)
+	var next VirtualKeyParameters
+	if err := json.TFParser.Unmarshal(p, &next); err != nil {
+		return err
+	}
+	tr.Spec.ForProvider = next
+	return nil
 }
 
 // GetInitParameters of this VirtualKey
