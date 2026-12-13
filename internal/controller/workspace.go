@@ -137,7 +137,7 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer, tr reso
 
 func normalizeConfigState(state *tfjson.StateV4, externalName string) (*tfjson.StateV4, error) {
 	if externalName != "" && externalName != "config" {
-		return nil, errors.New("Config adoption requires external-name: config")
+		return nil, errors.New("config adoption requires external-name: config")
 	}
 	if state.GetAttributes() == nil {
 		return state, nil
@@ -231,7 +231,7 @@ func terraformLabel(name string) string {
 
 func initialize(ctx context.Context, executor kexec.Interface, dir, version string) error {
 	path := filepath.Join(dir, ".busbar-provider-version")
-	current, err := os.ReadFile(path)
+	current, err := os.ReadFile(path) //nolint:gosec // path is inside the managed resource's UID workspace
 	if err == nil && string(current) == version {
 		return nil
 	}

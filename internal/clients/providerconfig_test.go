@@ -45,7 +45,6 @@ func TestClusterProviderConfigDrainRequiresExactDeletingIdentity(t *testing.T) {
 
 func TestChangingProviderConfigReferenceClearsOldUsage(t *testing.T) {
 	t.Setenv(envAllowedEndpointHosts, "")
-	ctx := context.Background()
 	pc := &namespacedv1beta1.ProviderConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA},
 		Spec:       secretCredentials(testTeamA),
@@ -67,7 +66,7 @@ func TestChangingProviderConfigReferenceClearsOldUsage(t *testing.T) {
 				t.Fatal("invalid provider config reference accepted")
 			}
 			usages := &namespacedv1beta1.ProviderConfigUsageList{}
-			if err := c.List(ctx, usages); err != nil || len(usages.Items) != 0 {
+			if err := c.List(context.Background(), usages); err != nil || len(usages.Items) != 0 {
 				t.Fatalf("invalid target retained old usage: %#v (%v)", usages.Items, err)
 			}
 		})

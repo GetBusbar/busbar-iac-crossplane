@@ -10,7 +10,7 @@ import (
 // The committed generated sources must be exactly what fixGeneratedResources produces,
 // so that `make generate` and the checked-in tree agree.
 func TestCommittedSourcesHaveGeneratedResourceFixes(t *testing.T) {
-	for _, scope := range []string{"cluster", "namespaced"} {
+	for _, scope := range []string{scopeCluster, scopeNamespaced} {
 		for _, r := range generatedResourceReplacements(scope) {
 			path := filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file)
 			data, err := os.ReadFile(path)
@@ -29,7 +29,7 @@ func TestCommittedSourcesHaveGeneratedResourceFixes(t *testing.T) {
 
 func TestFixGeneratedResourcesRejectsChangedGeneratorOutput(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "apis", "cluster", "busbar", "v1alpha1")
+	dir := filepath.Join(root, "apis", scopeCluster, "busbar", "v1alpha1")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestFixGeneratedResourcesRejectsChangedGeneratorOutput(t *testing.T) {
 func TestFixGeneratedResourcesReproducesCommittedSources(t *testing.T) {
 	root := t.TempDir()
 	want := map[string]string{}
-	for _, scope := range []string{"cluster", "namespaced"} {
+	for _, scope := range []string{scopeCluster, scopeNamespaced} {
 		dir := filepath.Join(root, "apis", scope, "busbar", "v1alpha1")
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)

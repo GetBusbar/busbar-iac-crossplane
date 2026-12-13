@@ -16,7 +16,7 @@ func LimitReconcile(inner reconcile.Reconciler, limiter ratelimiter.RateLimiter)
 	}
 	return reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 		if err := bucket.Wait(ctx); err != nil {
-			return reconcile.Result{RequeueAfter: time.Second}, nil
+			return reconcile.Result{RequeueAfter: time.Second}, nil //nolint:nilerr // rate-limited dispatch requeues without failing reconciliation
 		}
 		return inner.Reconcile(ctx, req)
 	})

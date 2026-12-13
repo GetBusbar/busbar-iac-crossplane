@@ -115,7 +115,7 @@ func (e *externalClient) observeState(tr resource.Terraformed, path string, impo
 	}
 	if state.GetAttributes() == nil {
 		if imported {
-			return managed.ExternalObservation{}, errors.New("Terraform import succeeded without writing a resource instance")
+			return managed.ExternalObservation{}, errors.New("terraform import succeeded without writing a resource instance")
 		}
 		return managed.ExternalObservation{}, nil
 	}
@@ -133,7 +133,7 @@ func (e *externalClient) runObservation(ctx context.Context, dir string, args []
 	if args[0] == "import" && strings.Contains(string(output), "Cannot import non-existent remote object") {
 		return true, nil
 	}
-	return false, errors.New("Terraform could not observe the recorded external resource")
+	return false, errors.New("terraform could not observe the recorded external resource")
 }
 
 func (e *externalClient) importedObservation(tr resource.Terraformed, state []byte) (managed.ExternalObservation, error) {

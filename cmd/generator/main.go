@@ -41,7 +41,7 @@ type replacement struct {
 // semantics across the upstream generator's Kubernetes and Terraform conversions.
 // Keep this after pipeline.Run and before controller-gen so generated APIs agree.
 func fixGeneratedResources(root string) error {
-	for _, scope := range []string{"cluster", "namespaced"} {
+	for _, scope := range []string{scopeCluster, scopeNamespaced} {
 		dir := filepath.Join(root, "apis", scope, "busbar", "v1alpha1")
 		if err := fixGeneratedScope(dir, generatedResourceReplacements(scope)); err != nil {
 			return err
@@ -120,7 +120,7 @@ func generatedResourceReplacements(scope string) []replacement {
 }
 
 func fixGeneratedWiring(root string) error {
-	for _, scope := range []string{"cluster", "namespaced"} {
+	for _, scope := range []string{scopeCluster, scopeNamespaced} {
 		for _, kind := range []string{"config", "hook", "virtualkey"} {
 			dir := filepath.Join(root, "internal", "controller", scope, "busbar", kind)
 			if err := fixGeneratedScope(dir, controllerReplacements()); err != nil {

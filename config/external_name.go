@@ -24,7 +24,7 @@ var ExternalNameConfigs = map[string]config.ExternalName{
 	busbar.ConfigResource: config.NewExternalNameFrom(config.IdentifierFromProvider,
 		config.WithGetExternalNameFn(func(_ config.GetExternalNameFn, state map[string]any) (string, error) {
 			if state["id"] != "config" {
-				return "", errors.New("Terraform state is missing the Config singleton ID")
+				return "", errors.New("terraform state is missing the Config singleton ID")
 			}
 			return "config", nil
 		})),

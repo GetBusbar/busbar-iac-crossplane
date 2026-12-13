@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+const (
+	scopeCluster    = "cluster"
+	scopeNamespaced = "namespaced"
+)
+
 func addExampleConnectionSecret(path, scope string) error {
 	data, err := os.ReadFile(path) //nolint:gosec // path is constructed under the generated examples directory
 	if err != nil {
@@ -17,10 +22,10 @@ func addExampleConnectionSecret(path, scope string) error {
 		return fmt.Errorf("expected one managed resource spec in %s", path)
 	}
 	ref := "  writeConnectionSecretToRef:\n    name: app-connection\n"
-	if scope == "cluster" {
+	if scope == scopeCluster {
 		ref += "    namespace: crossplane-system\n"
 	}
-	return os.WriteFile(path, bytes.Replace(data, []byte(spec), []byte(spec+ref), 1), 0o600)
+	return os.WriteFile(path, bytes.Replace(data, []byte(spec), []byte(spec+ref), 1), 0o600) //nolint:gosec // path is constructed under the generated examples directory
 }
 
 func controllerReplacements() []replacement {
@@ -83,7 +88,7 @@ func validation(rule, message string) string {
 
 func connectionSecretValidation(scope string) string {
 	rule := "(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && self.writeConnectionSecretToRef.name != ''"
-	if scope == "cluster" {
+	if scope == scopeCluster {
 		rule += " && self.writeConnectionSecretToRef.namespace != ''"
 	}
 	return validation(rule+")", "VirtualKey creation requires writeConnectionSecretToRef.")
