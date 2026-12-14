@@ -22,8 +22,8 @@ type HookInitParameters struct {
 	// Whether this hook is the default for its stage. Defaults to false.
 	Default *bool `json:"default,omitempty" tf:"default,omitempty"`
 
-	// (Boolean) Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
-	// Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
+	// (Boolean) Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
+	// Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
 	Global *bool `json:"global,omitempty" tf:"global,omitempty"`
 
 	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
@@ -50,8 +50,8 @@ type HookInitParameters struct {
 	// Ordering priority within a stage. Defaults to 0.
 	Priority *float64 `json:"priority,omitempty" tf:"priority,omitempty"`
 
-	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
-	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+	// content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+	// Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// hook settings as a JSON object string (<= 64KiB, <= 256 keys). Defaults to {}.
@@ -66,8 +66,8 @@ type HookInitParameters struct {
 	// Per-call timeout in milliseconds. Defaults to 1.
 	TimeoutMs *float64 `json:"timeoutMs,omitempty" tf:"timeout_ms,omitempty"`
 
-	// identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
-	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+	// identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+	// Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -81,8 +81,8 @@ type HookObservation struct {
 	// Whether this hook is the default for its stage. Defaults to false.
 	Default *bool `json:"default,omitempty" tf:"default,omitempty"`
 
-	// (Boolean) Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
-	// Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
+	// (Boolean) Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
+	// Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
 	Global *bool `json:"global,omitempty" tf:"global,omitempty"`
 
 	ID *string `json:"id,omitempty" tf:"id,omitempty"`
@@ -111,8 +111,8 @@ type HookObservation struct {
 	// Ordering priority within a stage. Defaults to 0.
 	Priority *float64 `json:"priority,omitempty" tf:"priority,omitempty"`
 
-	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
-	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+	// content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+	// Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -123,8 +123,8 @@ type HookObservation struct {
 	// Per-call timeout in milliseconds. Defaults to 1.
 	TimeoutMs *float64 `json:"timeoutMs,omitempty" tf:"timeout_ms,omitempty"`
 
-	// identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
-	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+	// identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+	// Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -142,8 +142,8 @@ type HookParameters struct {
 	// +kubebuilder:validation:Optional
 	Default *bool `json:"default,omitempty" tf:"default,omitempty"`
 
-	// (Boolean) Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
-	// Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
+	// (Boolean) Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
+	// Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
 	// +kubebuilder:validation:Optional
 	Global *bool `json:"global,omitempty" tf:"global,omitempty"`
 
@@ -177,8 +177,8 @@ type HookParameters struct {
 	// +kubebuilder:validation:Optional
 	Priority *float64 `json:"priority,omitempty" tf:"priority,omitempty"`
 
-	// content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
-	// Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+	// content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+	// Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	// +kubebuilder:validation:Optional
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
@@ -197,8 +197,8 @@ type HookParameters struct {
 	// +kubebuilder:validation:Optional
 	TimeoutMs *float64 `json:"timeoutMs,omitempty" tf:"timeout_ms,omitempty"`
 
-	// identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
-	// Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+	// identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+	// Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
@@ -236,7 +236,7 @@ type HookStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
 
-// Hook is the Schema for the Hooks API. A routing hook backed by an installed signed plugin (POST/GET/PUT/DELETE /api/v1/admin/hooks). The grant fields kind, prompt, and user are immutable; replace the managed resource to change them. Settings are sensitive and write-only on current gateways; import cannot recover them.
+// Hook is the Schema for the Hooks API. A routing hook backed by an installed signed plugin (POST/GET/PUT/DELETE /api/v1/admin/hooks). Creating a hook requires the get_hooks and post_hooks admin verbs. The grant fields kind, prompt, and user are immutable; replace the managed resource to change them. Settings are sensitive and write-only on current gateways; import cannot recover them.
 // +kubebuilder:printcolumn:name="SYNCED",type="string",JSONPath=".status.conditions[?(@.type=='Synced')].status"
 // +kubebuilder:printcolumn:name="READY",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="EXTERNAL-NAME",type="string",JSONPath=".metadata.annotations.crossplane\\.io/external-name"

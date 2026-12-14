@@ -12,7 +12,11 @@ import (
 // so that `make generate` and the checked-in tree agree.
 func TestCommittedSourcesHaveGeneratedResourceFixes(t *testing.T) {
 	for _, scope := range []string{scopeCluster, scopeNamespaced} {
-		for _, r := range generatedResourceReplacements(scope) {
+		replacements := generatedResourceReplacements(scope)
+		if scope == scopeNamespaced {
+			replacements = append(replacements, managedMethodReplacements()...)
+		}
+		for _, r := range replacements {
 			path := filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file)
 			data, err := os.ReadFile(path)
 			if err != nil {
@@ -58,7 +62,11 @@ func TestFixGeneratedResourcesReproducesCommittedSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		raw := map[string]string{}
-		for _, r := range generatedResourceReplacements(scope) {
+		replacements := generatedResourceReplacements(scope)
+		if scope == scopeNamespaced {
+			replacements = append(replacements, managedMethodReplacements()...)
+		}
+		for _, r := range replacements {
 			if _, ok := raw[r.file]; !ok {
 				data, err := os.ReadFile(filepath.Join("..", "..", "apis", scope, "busbar", "v1alpha1", r.file))
 				if err != nil {
@@ -68,7 +76,6 @@ func TestFixGeneratedResourcesReproducesCommittedSources(t *testing.T) {
 				raw[r.file] = string(data)
 			}
 		}
-		replacements := generatedResourceReplacements(scope)
 		for i := len(replacements) - 1; i >= 0; i-- {
 			r := replacements[i]
 			raw[r.file] = strings.ReplaceAll(raw[r.file], r.new, r.old)
@@ -80,6 +87,9 @@ func TestFixGeneratedResourcesReproducesCommittedSources(t *testing.T) {
 		}
 	}
 	if err := fixGeneratedResources(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixGeneratedManagedMethods(root); err != nil {
 		t.Fatal(err)
 	}
 	for path, data := range want {

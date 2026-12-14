@@ -35,9 +35,10 @@ spec:
     schema:
       openAPIV3Schema:
         description: Hook is the Schema for the Hooks API. A routing hook backed by
-          an installed signed plugin (POST/GET/PUT/DELETE /api/v1/admin/hooks). The
-          grant fields kind, prompt, and user are immutable; changing them replaces
-          the hook. Settings are sensitive and write-only on current gateways; import
+          an installed signed plugin (POST/GET/PUT/DELETE /api/v1/admin/hooks). Creating
+          a hook requires the get_hooks and post_hooks admin verbs. The grant fields
+          kind, prompt, and user are immutable; replace the managed resource to change
+          them. Settings are sensitive and write-only on current gateways; import
           cannot recover them.
         properties:
           apiVersion:
@@ -61,13 +62,6 @@ spec:
             description: HookSpec defines the desired state of Hook
             properties:
               forProvider:
-                x-kubernetes-validations:
-                - message: kind is immutable. Replace the managed resource to change it.
-                  rule: 'has(self.kind) == has(oldSelf.kind) && (!has(self.kind) || self.kind == oldSelf.kind)'
-                - message: prompt is immutable. Replace the managed resource to change it.
-                  rule: 'has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)'
-                - message: user is immutable. Replace the managed resource to change it.
-                  rule: 'has(self.user) == has(oldSelf.user) && (!has(self.user) || self.user == oldSelf.user)'
                 properties:
                   default:
                     description: |-
@@ -76,8 +70,8 @@ spec:
                     type: boolean
                   global:
                     description: |-
-                      (Boolean) Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
-                      Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
+                      (Boolean) Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
+                      Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
                     type: boolean
                   kind:
                     description: |-
@@ -113,8 +107,8 @@ spec:
                     type: number
                   prompt:
                     description: |-
-                      content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
-                      Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+                      content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+                      Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                     type: string
                   settingsSecretRef:
                     description: |-
@@ -142,8 +136,8 @@ spec:
                     type: number
                   user:
                     description: |-
-                      identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
-                      Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+                      identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+                      Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                     type: string
                   webhook:
                     description: |-
@@ -151,14 +145,20 @@ spec:
                       Unsupported since busbar 1.5; use module and plugin settings.
                     type: string
                 type: object
-              initProvider:
                 x-kubernetes-validations:
-                - message: kind is immutable. Replace the managed resource to change it.
-                  rule: 'has(self.kind) == has(oldSelf.kind) && (!has(self.kind) || self.kind == oldSelf.kind)'
-                - message: prompt is immutable. Replace the managed resource to change it.
-                  rule: 'has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt) || self.prompt == oldSelf.prompt)'
-                - message: user is immutable. Replace the managed resource to change it.
-                  rule: 'has(self.user) == has(oldSelf.user) && (!has(self.user) || self.user == oldSelf.user)'
+                - message: kind is immutable. Replace the managed resource to change
+                    it.
+                  rule: has(self.kind) == has(oldSelf.kind) && (!has(self.kind) ||
+                    self.kind == oldSelf.kind)
+                - message: prompt is immutable. Replace the managed resource to change
+                    it.
+                  rule: has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt)
+                    || self.prompt == oldSelf.prompt)
+                - message: user is immutable. Replace the managed resource to change
+                    it.
+                  rule: has(self.user) == has(oldSelf.user) && (!has(self.user) ||
+                    self.user == oldSelf.user)
+              initProvider:
                 description: |-
                   THIS IS A BETA FIELD. It will be honored
                   unless the Management Policies feature flag is disabled.
@@ -178,8 +178,8 @@ spec:
                     type: boolean
                   global:
                     description: |-
-                      (Boolean) Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
-                      Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
+                      (Boolean) Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
+                      Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
                     type: boolean
                   kind:
                     description: |-
@@ -215,8 +215,8 @@ spec:
                     type: number
                   prompt:
                     description: |-
-                      content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
-                      Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+                      content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+                      Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                     type: string
                   settingsSecretRef:
                     description: |-
@@ -244,8 +244,8 @@ spec:
                     type: number
                   user:
                     description: |-
-                      identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
-                      Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+                      identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+                      Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                     type: string
                   webhook:
                     description: |-
@@ -253,6 +253,19 @@ spec:
                       Unsupported since busbar 1.5; use module and plugin settings.
                     type: string
                 type: object
+                x-kubernetes-validations:
+                - message: kind is immutable. Replace the managed resource to change
+                    it.
+                  rule: has(self.kind) == has(oldSelf.kind) && (!has(self.kind) ||
+                    self.kind == oldSelf.kind)
+                - message: prompt is immutable. Replace the managed resource to change
+                    it.
+                  rule: has(self.prompt) == has(oldSelf.prompt) && (!has(self.prompt)
+                    || self.prompt == oldSelf.prompt)
+                - message: user is immutable. Replace the managed resource to change
+                    it.
+                  rule: has(self.user) == has(oldSelf.user) && (!has(self.user) ||
+                    self.user == oldSelf.user)
               managementPolicies:
                 default:
                 - '*'
@@ -315,8 +328,6 @@ spec:
             - forProvider
             type: object
             x-kubernetes-validations:
-            - message: Initial immutable fields cannot be added or removed. Replace the managed resource to change them.
-              rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.kind) && !has(self.initProvider.prompt) && !has(self.initProvider.user) : !has(oldSelf.initProvider.kind) && !has(oldSelf.initProvider.prompt) && !has(oldSelf.initProvider.user))'
             - message: spec.forProvider.kind is a required parameter
               rule: '!(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies
                 || ''Update'' in self.managementPolicies) || has(self.forProvider.kind)
@@ -325,6 +336,12 @@ spec:
               rule: '!(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies
                 || ''Update'' in self.managementPolicies) || has(self.forProvider.module)
                 || (has(self.initProvider) && has(self.initProvider.module))'
+            - message: Initial immutable fields cannot be added or removed. Replace
+                the managed resource to change them.
+              rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider)
+                ? !has(self.initProvider.kind) && !has(self.initProvider.prompt) &&
+                !has(self.initProvider.user) : !has(oldSelf.initProvider.kind) &&
+                !has(oldSelf.initProvider.prompt) && !has(oldSelf.initProvider.user))'
           status:
             description: HookStatus defines the observed state of Hook.
             properties:
@@ -337,8 +354,8 @@ spec:
                     type: boolean
                   global:
                     description: |-
-                      (Boolean) Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
-                      Whether the hook applies globally (all pools). Defaults to false. May read back true if attached globally.
+                      (Boolean) Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
+                      Whether the hook itself is configured to apply globally (all pools). Defaults to false on creation. A global pool attachment can make the hook effective globally while this setting remains false. When the configured value is unknown, such as on import, the provider uses the effective value.
                     type: boolean
                   id:
                     type: string
@@ -376,8 +393,8 @@ spec:
                     type: number
                   prompt:
                     description: |-
-                      content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
-                      Prompt-content access grant: no, ro, or rw. Defaults to no. Immutable grant; replace the managed resource to change it. (rw is invalid on a tap.)
+                      content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+                      Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                     type: string
                   socket:
                     description: |-
@@ -391,8 +408,8 @@ spec:
                     type: number
                   user:
                     description: |-
-                      identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
-                      Caller-identity access grant: no or ro. Defaults to no. Immutable grant; replace the managed resource to change it.
+                      identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+                      Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                     type: string
                   webhook:
                     description: |-

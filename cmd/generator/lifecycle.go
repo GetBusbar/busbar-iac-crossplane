@@ -58,12 +58,14 @@ func lifecycleReplacements(scope string) []replacement {
 	const virtualKeyTypes = "zz_virtualkey_types.go"
 	const hookTypes = "zz_hook_types.go"
 	replacements := []replacement{
-		{virtualKeyTypes, "Immutable; changing it replaces the key (the mint spec is fixed at creation).", "Immutable; replace the managed resource to change the pool restriction.", 6},
-		{virtualKeyTypes, "Immutable; changing it replaces the key.", "Immutable; replace the managed resource to change it.", 6},
-		{hookTypes, "changing it replaces the hook", "replace the managed resource to change it", 18},
+		{virtualKeyTypes, "Immutable; changing it replaces the key.", "Immutable; replace the managed resource to change it.", 30},
+		{virtualKeyTypes, "Immutable; changing them replaces the key.", "Immutable; replace the managed resource to change them.", 6},
+		{hookTypes, "changing it replaces the hook", "replace the managed resource to change it", 6},
+		{hookTypes, "Changing the grant replaces the hook.", "Replace the managed resource to change the grant.", 12},
+		{hookTypes, "revokes access by replacing the hook.", "revokes access; replace the managed resource to change it.", 12},
 		{hookTypes, "changing them replaces the hook", "replace the managed resource to change them", 1},
 	}
-	replacements = append(replacements, immutableResource("VirtualKey", []string{"allowedPools", "issueAwsCredential", "name"}, scope)...)
+	replacements = append(replacements, immutableResource("VirtualKey", []string{"allowedPools", "expiresAt", "expiresIn", "issue", "labels", "name"}, scope)...)
 	return append(replacements, immutableResource("Hook", []string{"kind", "prompt", "user"}, scope)...)
 }
 

@@ -49,7 +49,8 @@ spec:
           metadata:
             type: object
           spec:
-            description: A ClusterProviderConfigSpec defines the desired state of a ClusterProviderConfig.
+            description: A ClusterProviderConfigSpec defines the desired state of
+              a ClusterProviderConfig.
             properties:
               allowedNamespaces:
                 description: |-
@@ -115,9 +116,11 @@ spec:
                 - source
                 type: object
               deletionGrants:
-                description: DeletionGrants allow deletion of specific existing external identities.
+                description: DeletionGrants allow deletion of specific existing external
+                  identities.
                 items:
-                  description: DeletionGrant identifies a managed resource UID and its approved external identity.
+                  description: DeletionGrant identifies a managed resource UID and
+                    its approved external identity.
                   properties:
                     externalName:
                       type: string

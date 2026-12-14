@@ -160,9 +160,9 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 		}{
 			{
 				resource:  "virtualkeys",
-				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "issueAwsCredential": false},
-				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "issueAwsCredential": true},
-				mutable:   map[string]any{"maxBudgetCents": float64(200)},
+				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "expiresIn": "90d", "issue": "sigv4", "labels": map[string]any{"team": "core"}},
+				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "expiresIn": "30d", "issue": "other", "labels": map[string]any{"team": "edge"}},
+				mutable:   map[string]any{"group": "engineering", "enabled": false},
 			},
 			{
 				resource:  "hooks",

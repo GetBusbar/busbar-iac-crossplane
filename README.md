@@ -125,8 +125,8 @@ against the provider compiled from `TERRAFORM_PROVIDER_REF` (no registry release
 is needed).
 The committed `config/schema.json` was exported with Terraform 1.5.7 and the
 protocol 6 provider built from Terraform provider commit
-`2bf37cc3e31256a8028c5ae94aca13abc0dce37f`. Its SHA-256 is
-`66c5f60a6b3f81889e31c7f12e260144df698238bcd2d6794780c4d0a20a25ae`.
+`d0d57c8c52c033755857e2f9b2595590f1eb6fbc`. Its SHA-256 is
+`666fb52c59e26b72a3df79b235b869099f7db2177a7c8eea596545308c678fa3`.
 Image builds compile the exact `TERRAFORM_PROVIDER_REF` commit configured in
 `Makefile`, using immutable module locks and the pinned Go toolchain. The
 filesystem mirror retains its local provider selection version; this does not

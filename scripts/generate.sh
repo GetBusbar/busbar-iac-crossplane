@@ -37,7 +37,7 @@ if [ -n "${TERRAFORM_PROVIDER_SCHEMA:-}" ]; then
     cp "$TERRAFORM_PROVIDER_SCHEMA" "$stage/config/schema.json"
 fi
 mkdir -p "$stage/package/crds"
-find "$stage/apis" -iname 'zz_*' ! -iname 'zz_generated.managed*.go' -delete
+find "$stage/apis" -iname 'zz_*' ! -iname 'zz_generated.managed*.go' ! -path '*/v1beta1/*' -delete
 find "$stage/internal/controller" -iname 'zz_*' -delete
 find "$stage/apis" "$stage/internal/controller" -type d -empty -delete
 
@@ -47,6 +47,7 @@ find "$stage/apis" "$stage/internal/controller" -type d -empty -delete
     go run ../cmd/generator ..
     go run -tags generate sigs.k8s.io/controller-tools/cmd/controller-gen object:headerFile=../hack/boilerplate.go.txt paths=./... crd:allowDangerousTypes=true,crdVersions=v1 output:artifacts:config=../package/crds
     go run -tags generate github.com/crossplane/crossplane-tools/cmd/angryjet generate-methodsets --header-file=../hack/boilerplate.go.txt ./...
+    go run ../cmd/generator --post-angryjet ..
 )
 
 for output in "${outputs[@]}"; do

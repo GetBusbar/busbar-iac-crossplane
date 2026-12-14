@@ -580,34 +580,50 @@ func (in *VirtualKeyInitParameters) DeepCopyInto(out *VirtualKeyInitParameters) 
 			}
 		}
 	}
-	if in.BudgetPeriod != nil {
-		in, out := &in.BudgetPeriod, &out.BudgetPeriod
-		*out = new(string)
-		**out = **in
-	}
-	if in.IssueAwsCredential != nil {
-		in, out := &in.IssueAwsCredential, &out.IssueAwsCredential
+	if in.Enabled != nil {
+		in, out := &in.Enabled, &out.Enabled
 		*out = new(bool)
 		**out = **in
 	}
-	if in.MaxBudgetCents != nil {
-		in, out := &in.MaxBudgetCents, &out.MaxBudgetCents
+	if in.ExpiresAt != nil {
+		in, out := &in.ExpiresAt, &out.ExpiresAt
 		*out = new(float64)
 		**out = **in
+	}
+	if in.ExpiresIn != nil {
+		in, out := &in.ExpiresIn, &out.ExpiresIn
+		*out = new(string)
+		**out = **in
+	}
+	if in.Group != nil {
+		in, out := &in.Group, &out.Group
+		*out = new(string)
+		**out = **in
+	}
+	if in.Issue != nil {
+		in, out := &in.Issue, &out.Issue
+		*out = new(string)
+		**out = **in
+	}
+	if in.Labels != nil {
+		in, out := &in.Labels, &out.Labels
+		*out = make(map[string]*string, len(*in))
+		for key, val := range *in {
+			var outVal *string
+			if val == nil {
+				(*out)[key] = nil
+			} else {
+				inVal := (*in)[key]
+				in, out := &inVal, &outVal
+				*out = new(string)
+				**out = **in
+			}
+			(*out)[key] = outVal
+		}
 	}
 	if in.Name != nil {
 		in, out := &in.Name, &out.Name
 		*out = new(string)
-		**out = **in
-	}
-	if in.RpmLimit != nil {
-		in, out := &in.RpmLimit, &out.RpmLimit
-		*out = new(float64)
-		**out = **in
-	}
-	if in.TpmLimit != nil {
-		in, out := &in.TpmLimit, &out.TpmLimit
-		*out = new(float64)
 		**out = **in
 	}
 }
@@ -668,16 +684,6 @@ func (in *VirtualKeyObservation) DeepCopyInto(out *VirtualKeyObservation) {
 			}
 		}
 	}
-	if in.AwsAccessKeyID != nil {
-		in, out := &in.AwsAccessKeyID, &out.AwsAccessKeyID
-		*out = new(string)
-		**out = **in
-	}
-	if in.BudgetPeriod != nil {
-		in, out := &in.BudgetPeriod, &out.BudgetPeriod
-		*out = new(string)
-		**out = **in
-	}
 	if in.CreatedAt != nil {
 		in, out := &in.CreatedAt, &out.CreatedAt
 		*out = new(float64)
@@ -688,34 +694,60 @@ func (in *VirtualKeyObservation) DeepCopyInto(out *VirtualKeyObservation) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.ExpiresAt != nil {
+		in, out := &in.ExpiresAt, &out.ExpiresAt
+		*out = new(float64)
+		**out = **in
+	}
+	if in.ExpiresIn != nil {
+		in, out := &in.ExpiresIn, &out.ExpiresIn
+		*out = new(string)
+		**out = **in
+	}
+	if in.Group != nil {
+		in, out := &in.Group, &out.Group
+		*out = new(string)
+		**out = **in
+	}
 	if in.ID != nil {
 		in, out := &in.ID, &out.ID
 		*out = new(string)
 		**out = **in
 	}
-	if in.IssueAwsCredential != nil {
-		in, out := &in.IssueAwsCredential, &out.IssueAwsCredential
-		*out = new(bool)
+	if in.Issue != nil {
+		in, out := &in.Issue, &out.Issue
+		*out = new(string)
 		**out = **in
 	}
-	if in.MaxBudgetCents != nil {
-		in, out := &in.MaxBudgetCents, &out.MaxBudgetCents
-		*out = new(float64)
+	if in.IssuedPublicID != nil {
+		in, out := &in.IssuedPublicID, &out.IssuedPublicID
+		*out = new(string)
 		**out = **in
+	}
+	if in.Labels != nil {
+		in, out := &in.Labels, &out.Labels
+		*out = make(map[string]*string, len(*in))
+		for key, val := range *in {
+			var outVal *string
+			if val == nil {
+				(*out)[key] = nil
+			} else {
+				inVal := (*in)[key]
+				in, out := &inVal, &outVal
+				*out = new(string)
+				**out = **in
+			}
+			(*out)[key] = outVal
+		}
 	}
 	if in.Name != nil {
 		in, out := &in.Name, &out.Name
 		*out = new(string)
 		**out = **in
 	}
-	if in.RpmLimit != nil {
-		in, out := &in.RpmLimit, &out.RpmLimit
-		*out = new(float64)
-		**out = **in
-	}
-	if in.TpmLimit != nil {
-		in, out := &in.TpmLimit, &out.TpmLimit
-		*out = new(float64)
+	if in.State != nil {
+		in, out := &in.State, &out.State
+		*out = new(string)
 		**out = **in
 	}
 }
@@ -744,34 +776,50 @@ func (in *VirtualKeyParameters) DeepCopyInto(out *VirtualKeyParameters) {
 			}
 		}
 	}
-	if in.BudgetPeriod != nil {
-		in, out := &in.BudgetPeriod, &out.BudgetPeriod
-		*out = new(string)
-		**out = **in
-	}
-	if in.IssueAwsCredential != nil {
-		in, out := &in.IssueAwsCredential, &out.IssueAwsCredential
+	if in.Enabled != nil {
+		in, out := &in.Enabled, &out.Enabled
 		*out = new(bool)
 		**out = **in
 	}
-	if in.MaxBudgetCents != nil {
-		in, out := &in.MaxBudgetCents, &out.MaxBudgetCents
+	if in.ExpiresAt != nil {
+		in, out := &in.ExpiresAt, &out.ExpiresAt
 		*out = new(float64)
 		**out = **in
+	}
+	if in.ExpiresIn != nil {
+		in, out := &in.ExpiresIn, &out.ExpiresIn
+		*out = new(string)
+		**out = **in
+	}
+	if in.Group != nil {
+		in, out := &in.Group, &out.Group
+		*out = new(string)
+		**out = **in
+	}
+	if in.Issue != nil {
+		in, out := &in.Issue, &out.Issue
+		*out = new(string)
+		**out = **in
+	}
+	if in.Labels != nil {
+		in, out := &in.Labels, &out.Labels
+		*out = make(map[string]*string, len(*in))
+		for key, val := range *in {
+			var outVal *string
+			if val == nil {
+				(*out)[key] = nil
+			} else {
+				inVal := (*in)[key]
+				in, out := &inVal, &outVal
+				*out = new(string)
+				**out = **in
+			}
+			(*out)[key] = outVal
+		}
 	}
 	if in.Name != nil {
 		in, out := &in.Name, &out.Name
 		*out = new(string)
-		**out = **in
-	}
-	if in.RpmLimit != nil {
-		in, out := &in.RpmLimit, &out.RpmLimit
-		*out = new(float64)
-		**out = **in
-	}
-	if in.TpmLimit != nil {
-		in, out := &in.TpmLimit, &out.TpmLimit
-		*out = new(float64)
 		**out = **in
 	}
 }
