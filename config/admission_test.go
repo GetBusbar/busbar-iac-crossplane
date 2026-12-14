@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,7 +13,9 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	schemacel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -124,16 +127,6 @@ func TestPackagedVirtualKeyAdmission(t *testing.T) {
 		t.Run(tc.scope, func(t *testing.T) {
 			props := servedSchema(t, tc.group+"_virtualkeys", "v1alpha1")
 			structural := structuralSchema(t, props)
-			spec := props.Properties["spec"]
-			requireValidationRule(t, spec.XValidations, "requires writeConnectionSecretToRef", "writeConnectionSecretToRef")
-			requireValidationRule(t, spec.XValidations, "Initial immutable fields", "oldSelf.initProvider")
-			for _, branch := range []string{"forProvider", "initProvider"} {
-				rules := spec.Properties[branch].XValidations
-				for _, fieldName := range []string{"allowedPools", "issueAwsCredential", "name"} {
-					requireValidationRule(t, rules, fieldName+" is immutable", "self."+fieldName+" == oldSelf."+fieldName)
-				}
-			}
-
 			var generated map[string]any
 			readYAML(t, filepath.Join("..", "examples-generated", tc.scope, "busbar", "v1alpha1", "virtualkey.yaml"), &generated)
 			pruning.Prune(generated, structural, true)
@@ -152,29 +145,108 @@ func TestPackagedVirtualKeyAdmission(t *testing.T) {
 	}
 }
 
-func TestPackagedHookGrantAdmission(t *testing.T) {
-	for _, group := range []string{"busbar.busbar.crossplane.io", "busbar.busbar.m.crossplane.io"} {
-		t.Run(group, func(t *testing.T) {
-			props := servedSchema(t, group+"_hooks", "v1alpha1")
-			_ = structuralSchema(t, props)
-			spec := props.Properties["spec"]
-			requireValidationRule(t, spec.XValidations, "Initial immutable fields", "oldSelf.initProvider")
-			for _, branch := range []string{"forProvider", "initProvider"} {
-				rules := spec.Properties[branch].XValidations
-				for _, fieldName := range []string{"kind", "prompt", "user"} {
-					requireValidationRule(t, rules, fieldName+" is immutable", "self."+fieldName+" == oldSelf."+fieldName)
-				}
-			}
-		})
-	}
-}
+func TestPackagedLifecycleAdmission(t *testing.T) {
+	const refField = "writeConnectionSecretToRef"
+	const secretRequired = "VirtualKey creation requires writeConnectionSecretToRef"
+	const initialImmutable = "Initial immutable fields cannot be added or removed"
 
-func requireValidationRule(t *testing.T, rules apiextensionsv1.ValidationRules, messageSubstr, ruleSubstr string) {
-	t.Helper()
-	for _, r := range rules {
-		if strings.Contains(r.Message, messageSubstr) && strings.Contains(r.Rule, ruleSubstr) {
-			return
+	for _, group := range []string{"busbar.busbar.crossplane.io", "busbar.busbar.m.crossplane.io"} {
+		for _, tc := range []struct {
+			resource  string
+			original  map[string]any
+			immutable map[string]any
+			mutable   map[string]any
+		}{
+			{
+				resource:  "virtualkeys",
+				original:  map[string]any{"name": "checkout", "allowedPools": []any{"primary"}, "issueAwsCredential": false},
+				immutable: map[string]any{"name": "renamed", "allowedPools": []any{"backup"}, "issueAwsCredential": true},
+				mutable:   map[string]any{"maxBudgetCents": float64(200)},
+			},
+			{
+				resource:  "hooks",
+				original:  map[string]any{"name": "ranker", "module": "plugin", "kind": "gate", "prompt": "ro", "user": "ro"},
+				immutable: map[string]any{"kind": "tap", "prompt": "no", "user": "no"},
+				mutable:   map[string]any{"priority": float64(10)},
+			},
+		} {
+			t.Run(group+"/"+tc.resource, func(t *testing.T) {
+				structural := structuralSchema(t, servedSchema(t, group+"_"+tc.resource, "v1alpha1"))
+				validator := schemacel.NewValidator(structural, true, 1_000_000)
+				if validator == nil {
+					t.Fatal("packaged CRD has no CEL validator")
+				}
+				validate := func(newSpec, oldSpec map[string]any, want string) {
+					t.Helper()
+					var oldObj any
+					if oldSpec != nil {
+						oldObj = map[string]any{"spec": oldSpec}
+					}
+					errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, map[string]any{"spec": newSpec}, oldObj, 1_000_000)
+					if want == "" {
+						if len(errs) != 0 {
+							t.Fatalf("valid object rejected: %v", errs)
+						}
+						return
+					}
+					for _, err := range errs {
+						if strings.Contains(err.Detail, want) {
+							return
+						}
+					}
+					t.Fatalf("want rejection %q, got %v", want, errs)
+				}
+
+				spec := map[string]any{"managementPolicies": []any{"*"}, "forProvider": tc.original}
+				if tc.resource == "virtualkeys" {
+					ref := map[string]any{"name": "connection"}
+					cluster := group == "busbar.busbar.crossplane.io"
+					if cluster {
+						ref["namespace"] = "default"
+					}
+					validate(spec, nil, secretRequired)
+					for _, key := range []string{"name", "namespace"} {
+						if key == "namespace" && !cluster {
+							continue
+						}
+						empty := maps.Clone(ref)
+						empty[key] = ""
+						spec[refField] = empty
+						validate(spec, nil, secretRequired)
+					}
+					spec[refField] = ref
+					validate(map[string]any{"managementPolicies": []any{"Observe"}, "forProvider": map[string]any{}}, nil, "")
+				}
+
+				validate(spec, nil, "")
+				validate(maps.Clone(spec), spec, "")
+				updated := maps.Clone(spec)
+				mutable := maps.Clone(tc.original)
+				maps.Copy(mutable, tc.mutable)
+				updated["forProvider"] = mutable
+				validate(updated, spec, "")
+
+				for name, value := range tc.immutable {
+					for _, branch := range []string{"forProvider", "initProvider"} {
+						oldSpec := maps.Clone(spec)
+						oldSpec[branch] = tc.original
+						newSpec := maps.Clone(oldSpec)
+						changed := maps.Clone(tc.original)
+						changed[name] = value
+						newSpec[branch] = changed
+						validate(newSpec, oldSpec, name+" is immutable")
+						if branch == "initProvider" {
+							delete(changed, name)
+							validate(newSpec, oldSpec, name+" is immutable")
+							validate(oldSpec, newSpec, name+" is immutable")
+						}
+					}
+					added := maps.Clone(spec)
+					added["initProvider"] = map[string]any{name: tc.original[name]}
+					validate(added, spec, initialImmutable)
+					validate(spec, added, initialImmutable)
+				}
+			})
 		}
 	}
-	t.Fatalf("missing x-kubernetes-validations rule with message %q and expression %q in %#v", messageSubstr, ruleSubstr, rules)
 }

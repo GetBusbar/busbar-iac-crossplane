@@ -126,6 +126,12 @@ func fixGeneratedWiring(root string) error {
 			if err := fixGeneratedScope(dir, controllerReplacements()); err != nil {
 				return err
 			}
+			if scope == scopeNamespaced {
+				example := filepath.Join(root, "examples-generated", scope, "busbar", "v1alpha1", kind+".yaml")
+				if err := setExampleNamespace(example); err != nil {
+					return err
+				}
+			}
 		}
 		example := filepath.Join(root, "examples-generated", scope, "busbar", "v1alpha1", "virtualkey.yaml")
 		if err := addExampleConnectionSecret(example, scope); err != nil {

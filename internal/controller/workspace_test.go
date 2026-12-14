@@ -7,21 +7,31 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
+	xpresource "github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	"github.com/crossplane/upjet/v2/pkg/resource"
 	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	kexec "k8s.io/utils/exec"
 	exectest "k8s.io/utils/exec/testing"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
 	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
@@ -139,7 +149,7 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 func importFixture(t *testing.T, address string, action exectest.FakeAction) exectest.FakeCommandAction {
 	t.Helper()
 	return func(command string, args ...string) kexec.Cmd {
-		want := []string{"import", "-input=false", "-lock=false", address, "recorded-id"}
+		want := []string{terraformImport, "-input=false", "-lock=false", address, "recorded-id"}
 		if command != "terraform" || !slices.Equal(args, want) {
 			t.Fatalf("import command = %s %v, want terraform %v", command, args, want)
 		}
@@ -148,8 +158,8 @@ func importFixture(t *testing.T, address string, action exectest.FakeAction) exe
 }
 
 func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
-	ctx := context.Background()
-	external := &externalClient{}
+	ctx := t.Context()
+	external := &externalClient{kube: fake.NewClientBuilder().Build()}
 	clusterKey := &cluster.VirtualKey{}
 	localKey := &namespaced.VirtualKey{}
 	if _, err := external.Create(ctx, clusterKey); err == nil {
@@ -165,5 +175,260 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 	}
 	if err := requireConnectionSecret(localKey); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVirtualKeyReservesConnectionSecretBeforeMint(t *testing.T) {
+	const name = "connection"
+	const namespace = "team"
+
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, cluster.AddToScheme, namespaced.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scope := range []string{"cluster", "namespaced"} {
+		for _, scenario := range []string{"free", "owned", "uncontrolled", "different UID", "create denied", "patch denied", "immutable", "no Kubernetes client"} {
+			t.Run(scope+"/"+scenario, func(t *testing.T) {
+				keyMeta := metav1.ObjectMeta{Name: "app", UID: uuid.NewUUID()}
+				var key xpresource.Managed
+				var desired *corev1.Secret
+				var publish func(context.Context, client.Client, managed.ConnectionDetails) (bool, error)
+				if scope == "cluster" {
+					obj := &cluster.VirtualKey{ObjectMeta: keyMeta}
+					obj.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: name, Namespace: namespace})
+					key = obj
+					desired = xpresource.ConnectionSecretFor(obj, cluster.VirtualKey_GroupVersionKind)
+					publish = func(ctx context.Context, c client.Client, details managed.ConnectionDetails) (bool, error) {
+						return managed.NewAPISecretPublisher(c, scheme).PublishConnection(ctx, obj, details)
+					}
+				} else {
+					keyMeta.Namespace = namespace
+					obj := &namespaced.VirtualKey{ObjectMeta: keyMeta}
+					obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: name})
+					key = obj
+					desired = xpresource.LocalConnectionSecretFor(obj, namespaced.VirtualKey_GroupVersionKind)
+					publish = func(ctx context.Context, c client.Client, details managed.ConnectionDetails) (bool, error) {
+						return managed.NewAPILocalSecretPublisher(c, scheme).PublishConnection(ctx, obj, details)
+					}
+				}
+				builder := fake.NewClientBuilder().WithScheme(scheme)
+				deny := func() error {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, name, errors.New("denied"))
+				}
+				switch scenario {
+				case "create denied":
+					builder.WithInterceptorFuncs(interceptor.Funcs{Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+						return deny()
+					}})
+				case "patch denied":
+					builder.WithObjects(desired).WithInterceptorFuncs(interceptor.Funcs{Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+						return deny()
+					}})
+				case "owned":
+					builder.WithObjects(desired)
+				case "uncontrolled":
+					desired.OwnerReferences = nil
+					desired.Type = corev1.SecretTypeOpaque
+					builder.WithObjects(desired)
+				case "different UID":
+					desired.OwnerReferences[0].UID = uuid.NewUUID()
+					builder.WithObjects(desired)
+				case "immutable":
+					immutable := true
+					desired.Immutable = &immutable
+					builder.WithObjects(desired)
+				}
+				var kube client.Client = builder.Build()
+				if scenario == "no Kubernetes client" {
+					kube = nil
+				}
+				mints := 0
+				external := &externalClient{kube: kube, ExternalClient: managed.ExternalClientFns{
+					CreateFn: func(ctx context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+						mints++
+						current := &corev1.Secret{}
+						if err := kube.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil {
+							t.Fatalf("mint called before Secret reservation: %v", err)
+						}
+						if !metav1.IsControlledBy(current, mg) || current.Type != xpresource.SecretTypeConnection || len(current.Data) != 0 {
+							t.Fatalf("invalid reservation: %#v", current)
+						}
+						return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{"credential": []byte("minted")}}, nil
+					},
+				}}
+				ctx := t.Context()
+				got, err := external.Create(ctx, key)
+				if scenario != "free" && scenario != "owned" {
+					if err == nil || mints != 0 {
+						t.Fatalf("invalid destination allowed minting: %v, %d calls", err, mints)
+					}
+					return
+				}
+				if err != nil || mints != 1 {
+					t.Fatalf("valid destination failed to mint: %v, %d calls", err, mints)
+				}
+				if published, err := publish(ctx, kube, got.ConnectionDetails); err != nil || !published {
+					t.Fatalf("Crossplane could not publish to the reservation: %t, %v", published, err)
+				}
+				current := &corev1.Secret{}
+				if err := kube.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil || string(current.Data["credential"]) != "minted" {
+					t.Fatalf("credential was not published: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestObserveOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
+	for scope, objects := range map[string][]resource.Terraformed{
+		"cluster":    {&cluster.VirtualKey{}, &cluster.Hook{}},
+		"namespaced": {&namespaced.VirtualKey{}, &namespaced.Hook{}},
+	} {
+		for _, obj := range objects {
+			kind := obj.GetTerraformResourceType()
+			t.Run(scope+"/"+kind, func(t *testing.T) {
+				ctx := t.Context()
+				obj.SetUID(uuid.NewUUID())
+				obj.SetName("adopted")
+				obj.SetManagementPolicies(xpv1.ManagementPolicies{xpv1.ManagementActionObserve})
+				meta.SetExternalName(obj, "recorded-id")
+				store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+				store.DisableCLI()
+				t.Cleanup(func() { _ = store.Remove(obj) })
+
+				cfg := config.GetProvider().Resources[kind]
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+				dir := workspaceDir(obj)
+				path := filepath.Join(dir, stateFilename)
+				prepare := func() {
+					t.Helper()
+					if _, err := store.Workspace(ctx, nil, obj, setup, cfg); err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(filepath.Join(dir, mainFilename))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var main struct {
+						Resource map[string]map[string]map[string]any `json:"resource"`
+					}
+					if err := json.Unmarshal(data, &main); err != nil {
+						t.Fatal(err)
+					}
+					params := main.Resource[kind][obj.GetName()]
+					for attr, schema := range cfg.TerraformResource.Schema {
+						if schema.Required && params[attr] == nil {
+							t.Errorf("required Terraform argument %q is absent", attr)
+						}
+					}
+				}
+				observationField := "enabled"
+				imported, refreshed := any(true), any(false)
+				if kind == "busbar_hook" {
+					observationField = "priority"
+					imported, refreshed = float64(10), float64(20)
+				}
+				persistObservation := func(value any) exectest.FakeAction {
+					return func() ([]byte, []byte, error) {
+						attrs, err := json.Marshal(map[string]any{
+							"id": meta.GetExternalName(obj), "name": "remote-name", observationField: value,
+						})
+						if err != nil {
+							return nil, nil, err
+						}
+						state := tfjson.NewStateV4()
+						state.Resources = []tfjson.ResourceStateV4{{
+							Type:      kind,
+							Name:      obj.GetName(),
+							Instances: []tfjson.InstanceObjectStateV4{{AttributesRaw: attrs}},
+						}}
+						return nil, nil, writeJSON(path, state)
+					}
+				}
+				executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
+					importFixture(t, kind+"."+obj.GetName(), persistObservation(imported)),
+					func(command string, args ...string) kexec.Cmd {
+						want := []string{"apply", "-refresh-only", "-auto-approve", "-input=false", "-lock=false", "-json"}
+						if command != "terraform" || !slices.Equal(args, want) {
+							t.Fatalf("refresh command = %s %v", command, args)
+						}
+						return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{persistObservation(refreshed)}}
+					},
+				}}
+				external := &externalClient{configuration: cfg, executor: executor, ExternalClient: managed.ExternalClientFns{}}
+				prepare()
+				state, err := readState(path)
+				if err != nil || state.GetAttributes() != nil {
+					t.Fatalf("initial adoption requires empty state: %v", err)
+				}
+				for _, want := range []any{imported, refreshed} {
+					got, err := external.Observe(ctx, obj)
+					if err != nil || !got.ResourceExists || !got.ResourceUpToDate {
+						t.Fatalf("observation = %#v, %v", got, err)
+					}
+					observed, err := obj.GetObservation()
+					if err != nil || observed[observationField] != want {
+						t.Fatalf("observed %s = %v, want %v (%v)", observationField, observed[observationField], want, err)
+					}
+					prepare()
+				}
+				if executor.CommandCalls != 2 {
+					t.Fatalf("expected one import and one refresh, got %d Terraform calls", executor.CommandCalls)
+				}
+				if _, err := external.Create(ctx, obj); err == nil {
+					t.Error("observe-only resource permitted Create")
+				}
+				if _, err := external.Update(ctx, obj); err == nil {
+					t.Error("observe-only resource permitted Update")
+				}
+				if _, err := external.Delete(ctx, obj); err == nil {
+					t.Error("observe-only resource permitted Delete")
+				}
+			})
+		}
+	}
+}
+
+func TestTerraformObservationDiagnostics(t *testing.T) {
+	const token = "fixture-admin-token"
+	for _, tc := range []struct {
+		name      string
+		command   string
+		cause     error
+		want      string
+		cancelCtx bool
+	}{
+		{"deadline", terraformImport, context.DeadlineExceeded, "import failed: context deadline exceeded", false},
+		{"canceled", "apply", context.Canceled, "refresh failed: context canceled", true},
+		{"gateway", "apply", exectest.FakeExitError{Status: 1}, "refresh failed (exit status 1): gateway error", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelCtx {
+				cancel()
+			}
+			external := &externalClient{
+				filter: terraformOutputFilter(terraform.Setup{Configuration: terraform.ProviderConfiguration{"token": token}}),
+				executor: &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
+					func(string, ...string) kexec.Cmd {
+						return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{
+							func() ([]byte, []byte, error) {
+								return []byte(`{"diagnostic":{"summary":"gateway error","detail":"` + token + ` response-secret"}}`), nil, tc.cause
+							},
+						}}
+					},
+				}},
+			}
+			absent, err := external.runObservation(ctx, t.TempDir(), []string{tc.command})
+			if absent || err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "response-secret") {
+				t.Fatalf("unexpected observation diagnostic: %v (absent=%t)", err, absent)
+			}
+			if (errors.Is(tc.cause, context.Canceled) || errors.Is(tc.cause, context.DeadlineExceeded)) && !errors.Is(err, tc.cause) {
+				t.Fatalf("context error does not wrap %v: %v", tc.cause, err)
+			}
+		})
 	}
 }

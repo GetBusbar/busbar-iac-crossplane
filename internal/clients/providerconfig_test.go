@@ -10,10 +10,14 @@ import (
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"golang.org/x/sys/unix"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	clusterbusbar "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	clusterv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/v1beta1"
 	namespacedbusbar "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
 	namespacedv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
 )
@@ -126,5 +130,79 @@ func TestFilesystemCredentialsRejectSpecialAndOversizedFiles(t *testing.T) {
 	}
 	if got, err := readCredentialFile(ctx, file); err != nil || string(got) != `{"token":"fixture"}` {
 		t.Fatalf("valid credentials read = %q, %v", got, err)
+	}
+}
+
+func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
+	name := strings.Repeat("a", 32) + "." + strings.Repeat("b", 32)
+	assertLabel := func(t *testing.T, usage client.Object, owner client.Object) {
+		t.Helper()
+		label := usage.GetLabels()[xpv1.LabelKeyProviderName]
+		if label == "" || label == name || len(validation.IsValidLabelValue(label)) != 0 || !metav1.IsControlledBy(usage, owner) {
+			t.Fatalf("usage has invalid label or controller: %#v", usage)
+		}
+	}
+	t.Run("legacy", func(t *testing.T) {
+		ctx := t.Context()
+		pc := &clusterv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		short := &clusterv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault}}
+		c := newClient(t, pc, short)
+		mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "legacy-user"}}
+		mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
+		if _, err := resolveLegacy(ctx, c, c, mg); err != nil {
+			t.Fatal(err)
+		}
+		usage := &clusterv1beta1.ProviderConfigUsage{}
+		key := client.ObjectKey{Name: string(mg.GetUID())}
+		if err := c.Get(ctx, key, usage); err != nil || usage.Labels[xpv1.LabelKeyProviderName] != testDefault {
+			t.Fatalf("ordinary usage label = %q (%v)", usage.Labels[xpv1.LabelKeyProviderName], err)
+		}
+		mg.SetProviderConfigReference(&xpv1.Reference{Name: name})
+		if _, err := resolveLegacy(ctx, c, c, mg); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, key, usage); err != nil || usage.GetProviderConfigReference().Name != name {
+			t.Fatalf("legacy usage = %#v (%v)", usage, err)
+		}
+		assertLabel(t, usage, mg)
+		mg.SetProviderConfigReference(&xpv1.Reference{Name: "missing"})
+		if _, err := resolveLegacy(ctx, c, c, mg); err == nil {
+			t.Fatal("missing config accepted")
+		}
+		if err := c.Get(ctx, key, usage); !apierrors.IsNotFound(err) {
+			t.Fatalf("stale legacy usage remains: %v", err)
+		}
+	})
+	for _, tc := range []struct {
+		kind string
+		pc   client.Object
+	}{
+		{testProviderConfig, &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testTeamA}}},
+		{testClusterProviderConfig, &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: namespacedv1beta1.ClusterProviderConfigSpec{AllowedNamespaces: []string{testTeamA}}}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			ctx := t.Context()
+			c := newClient(t, tc.pc)
+			mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "modern-user"}}
+			ref := xpv1.ProviderConfigReference{Name: name, Kind: tc.kind}
+			mg.SetProviderConfigReference(&ref)
+			if _, _, err := resolveModern(ctx, c, c, mg); err != nil {
+				t.Fatal(err)
+			}
+			usage := &namespacedv1beta1.ProviderConfigUsage{}
+			key := client.ObjectKey{Namespace: mg.GetNamespace(), Name: string(mg.GetUID())}
+			if err := c.Get(ctx, key, usage); err != nil || usage.GetProviderConfigReference() != ref {
+				t.Fatalf("modern usage = %#v (%v)", usage, err)
+			}
+			assertLabel(t, usage, mg)
+			mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Name: "missing", Kind: tc.kind})
+			if _, _, err := resolveModern(ctx, c, c, mg); err == nil {
+				t.Fatal("missing config accepted")
+			}
+			if err := c.Get(ctx, key, usage); !apierrors.IsNotFound(err) {
+				t.Fatalf("stale modern usage remains: %v", err)
+			}
+		})
 	}
 }

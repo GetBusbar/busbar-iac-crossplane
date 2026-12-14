@@ -92,6 +92,34 @@ func TestFixGeneratedResourcesReproducesCommittedSources(t *testing.T) {
 	}
 }
 
+func TestFixGeneratedExampleNamespacesReproducesCommittedExamples(t *testing.T) {
+	for _, kind := range []string{"config", "hook", "virtualkey"} {
+		t.Run(kind, func(t *testing.T) {
+			path := filepath.Join("..", "..", "examples-generated", scopeNamespaced, "busbar", "v1alpha1", kind+".yaml")
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const namespace = "\n  namespace: default\n"
+			raw := strings.Replace(string(want), namespace, "\n  namespace: crossplane-system\n", 1)
+			if raw == string(want) {
+				t.Fatal("committed example has no default namespace")
+			}
+			fixture := filepath.Join(t.TempDir(), kind+".yaml")
+			if err := os.WriteFile(fixture, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := setExampleNamespace(fixture); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(fixture)
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("example differs after namespace fix: %s (%v)", got, err)
+			}
+		})
+	}
+}
+
 // Generation runs from apis/, while WORK_DIR can point outside the repository.
 // The scraper must consume the same absolute checkout path as source acquisition.
 func TestScraperUsesExportedProviderWorkingDirectory(t *testing.T) {
