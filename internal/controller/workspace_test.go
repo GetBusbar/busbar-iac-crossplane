@@ -771,7 +771,6 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 }
 
 type workspaceSecretFixture struct {
-	nopSecretClient
 	ref  xpv1.SecretReference
 	data map[string][]byte
 }

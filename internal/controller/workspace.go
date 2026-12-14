@@ -150,10 +150,11 @@ func clearExplicitForProviderFields(forProvider, initProvider any) {
 	for i := range initial.NumField() {
 		field := explicit.FieldByName(initial.Type().Field(i).Name)
 		switch field.Kind() {
-		case reflect.Ptr, reflect.Map, reflect.Slice:
+		case reflect.Pointer, reflect.Map, reflect.Slice:
 			if !field.IsNil() {
 				initial.Field(i).SetZero()
 			}
+		default:
 		}
 	}
 }
