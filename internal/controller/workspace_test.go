@@ -386,7 +386,9 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				}
 				obj.SetManagementPolicies(policies)
 				meta.SetExternalName(obj, recordedID)
-				store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+				flags := &feature.Flags{}
+				flags.Enable(feature.EnableBetaManagementPolicies)
+				store := NewWorkspaceStore(logging.NewNopLogger(), flags)
 				store.DisableCLI()
 				t.Cleanup(func() { _ = store.Remove(obj) })
 
@@ -454,7 +456,7 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 						return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{persistObservation(refreshed)}}
 					},
 				}}
-				external := &externalClient{configuration: cfg, executor: executor, ExternalClient: managed.ExternalClientFns{}}
+				external := &externalClient{configuration: cfg, executor: executor, ExternalClient: managed.ExternalClientFns{}, managementPoliciesEnabled: true}
 				prepare()
 				state, err := readState(path)
 				if err != nil || state.GetAttributes() != nil {
