@@ -14,31 +14,31 @@ import (
 )
 
 func main() {
-	if len(os.Args) >= 3 && os.Args[1] == "--post-angryjet" && os.Args[2] != "" {
-		absRootDir, err := filepath.Abs(os.Args[2])
-		if err != nil {
-			panic(fmt.Sprintf("cannot calculate the absolute path with %s: %v", os.Args[2], err))
-		}
-		if err := fixGeneratedManagedMethods(absRootDir); err != nil {
-			panic(err)
-		}
-		return
+	if err := run(os.Args[1:]); err != nil {
+		panic(err)
 	}
-	if len(os.Args) < 2 || os.Args[1] == "" {
-		panic("root directory is required to be given as argument")
+}
+
+func run(args []string) error {
+	postAngryjet := len(args) > 0 && args[0] == "--post-angryjet"
+	if postAngryjet {
+		args = args[1:]
 	}
-	rootDir := os.Args[1]
-	absRootDir, err := filepath.Abs(rootDir)
+	if len(args) == 0 || args[0] == "" {
+		return fmt.Errorf("root directory is required to be given as argument")
+	}
+	absRootDir, err := filepath.Abs(args[0])
 	if err != nil {
-		panic(fmt.Sprintf("cannot calculate the absolute path with %s: %v", rootDir, err))
+		return fmt.Errorf("cannot calculate the absolute path with %s: %w", args[0], err)
+	}
+	if postAngryjet {
+		return fixGeneratedManagedMethods(absRootDir)
 	}
 	pipeline.Run(config.GetProvider(), config.GetProviderNamespaced(), absRootDir)
 	if err := fixGeneratedResources(absRootDir); err != nil {
-		panic(err)
+		return err
 	}
-	if err := fixGeneratedWiring(absRootDir); err != nil {
-		panic(err)
-	}
+	return fixGeneratedWiring(absRootDir)
 }
 
 // replacement is one exact rewrite of generated source, expected count times.
