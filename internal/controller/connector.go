@@ -101,7 +101,7 @@ func useEffectiveManagementPolicies(mg xpresource.Managed, enabled bool) func() 
 }
 
 func isLegacyOrphan(mg xpresource.Managed) bool {
-	legacy, ok := mg.(xpresource.LegacyManaged)
+	legacy, ok := mg.(interface{ GetDeletionPolicy() xpv1.DeletionPolicy })
 	return ok && legacy.GetDeletionPolicy() == xpv1.DeletionOrphan
 }
 
