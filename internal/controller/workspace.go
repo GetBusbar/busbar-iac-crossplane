@@ -82,9 +82,10 @@ func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretC
 	proxy := setup.ClientMetadata[clients.NamespaceOwned]
 	executor := clients.TerraformExecutor(proxy)
 	if !s.disableCLI {
+		cacheKey := setup.Requirement.Source + "\n" + setup.Requirement.Version
 		if err := initialize(ctx, func(ctx context.Context, dir string, upgrade bool) ([]byte, error) {
 			return clients.RunTerraformInit(ctx, dir, proxy, upgrade)
-		}, dir, setup.Requirement.Version); err != nil {
+		}, dir, cacheKey); err != nil {
 			return nil, err
 		}
 	}
@@ -168,11 +169,12 @@ var errCorruptTerraformState = errors.New("corrupt terraform state")
 func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
 	tr := producer.Resource
 	path := filepath.Join(producer.Dir, stateFilename)
-	state, err := readOrResetState(path)
+	externalName := meta.GetExternalName(tr)
+	canReset := externalName != "" || meta.WasDeleted(tr) || isReadOrDeleteOnly(tr)
+	state, err := readOrResetState(path, canReset)
 	if err != nil {
 		return err
 	}
-	externalName := meta.GetExternalName(tr)
 	if tr.GetTerraformResourceType() == configKind && externalName != "" && externalName != configExternalName {
 		return errors.New("config adoption requires external-name: config")
 	}
@@ -358,9 +360,9 @@ func allowUnpublishedKeyDestroy(tr resource.Terraformed) (func() error, error) {
 	}, nil
 }
 
-func readOrResetState(path string) (*tfjson.StateV4, error) {
+func readOrResetState(path string, canReset bool) (*tfjson.StateV4, error) {
 	state, err := readState(path)
-	if errors.Is(err, errCorruptTerraformState) {
+	if canReset && errors.Is(err, errCorruptTerraformState) {
 		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
 			return nil, errors.Join(err, rmErr)
 		}
