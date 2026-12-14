@@ -633,17 +633,19 @@ func TestHookDeleteWithManagementPoliciesDisabled(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		policy              xpv1.DeletionPolicy
+		stored              xpv1.ManagementPolicies
 		enabled, wantDelete bool
 	}{
-		{"legacy delete", xpv1.DeletionDelete, false, true},
-		{"legacy orphan", xpv1.DeletionOrphan, false, false},
-		{"observe only", xpv1.DeletionDelete, true, false},
+		{"legacy delete paused", xpv1.DeletionDelete, xpv1.ManagementPolicies{}, false, true},
+		{"legacy delete default", xpv1.DeletionDelete, xpv1.ManagementPolicies{xpv1.ManagementActionAll}, false, true},
+		{"legacy orphan paused", xpv1.DeletionOrphan, xpv1.ManagementPolicies{}, false, false},
+		{"legacy orphan default", xpv1.DeletionOrphan, xpv1.ManagementPolicies{xpv1.ManagementActionAll}, false, false},
+		{"observe only enabled", xpv1.DeletionDelete, xpv1.ManagementPolicies{xpv1.ManagementActionObserve}, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := &cluster.Hook{ObjectMeta: metav1.ObjectMeta{UID: uuid.NewUUID()}}
 			obj.SetDeletionPolicy(tc.policy)
-			stored := xpv1.ManagementPolicies{xpv1.ManagementActionObserve}
-			obj.SetManagementPolicies(stored)
+			obj.SetManagementPolicies(tc.stored)
 			meta.SetExternalName(obj, recordedID)
 			dir := workspaceDir(obj)
 			t.Cleanup(func() { _ = os.RemoveAll(dir) })
@@ -664,7 +666,7 @@ func TestHookDeleteWithManagementPoliciesDisabled(t *testing.T) {
 			if (err == nil) != tc.wantDelete || deleted != tc.wantDelete {
 				t.Fatalf("Delete called = %t, error = %v, want deletion = %t", deleted, err, tc.wantDelete)
 			}
-			if !slices.Equal(obj.GetManagementPolicies(), stored) {
+			if !slices.Equal(obj.GetManagementPolicies(), tc.stored) {
 				t.Fatalf("stored policies changed: %v", obj.GetManagementPolicies())
 			}
 		})
@@ -1125,5 +1127,30 @@ func TestTerraformInitLaunchDiagnostic(t *testing.T) {
 				t.Fatalf("unexpected init launch diagnostic: %v", err)
 			}
 		})
+	}
+}
+
+func TestSeedWorkspaceStateRemovesPartialStateOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, stateFilename)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "partial-state-key", UID: uuid.NewUUID()}}
+	meta.SetExternalName(obj, recordedID)
+	cfg := config.GetProvider().Resources[virtualKeyKind]
+	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+	producer, err := terraform.NewFileProducer(t.Context(), nopSecretClient{}, dir, obj, setup, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seedWorkspaceState(t.Context(), path, recordedID, producer); err == nil {
+		t.Fatal("expected EnsureTFState failure on corrupt state file")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("corrupt state file was not removed after failure: %v", err)
+	}
+	if err := prepareState(t.Context(), producer); err != nil {
+		t.Fatalf("subsequent prepareState failed after cleanup: %v", err)
 	}
 }

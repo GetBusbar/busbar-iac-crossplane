@@ -192,12 +192,19 @@ func seedWorkspaceState(ctx context.Context, path, externalName string, producer
 		return nil
 	}
 	if err := producer.EnsureTFState(ctx, externalName); err != nil {
-		return err
+		return joinStateCleanupError(err, path)
 	}
 	if err := repairReconstructedState(path, producer); err != nil {
-		return errors.Join(err, os.Remove(path))
+		return joinStateCleanupError(err, path)
 	}
 	return nil
+}
+
+func joinStateCleanupError(err error, path string) error {
+	if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		return errors.Join(err, rmErr)
+	}
+	return err
 }
 
 func canReuseState(state *tfjson.StateV4, tr resource.Terraformed, externalName string) bool {

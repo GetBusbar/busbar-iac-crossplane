@@ -115,12 +115,18 @@ DeploymentRuntimeConfig pod template to match the manager's graceful shutdown
 timeout. On `SIGTERM`, this gives the manager time to finish connection Secret
 publication and revoke an unpublished VirtualKey if publication fails.
 
-`SIGKILL` or a `SIGTERM` followed by forced shutdown can interrupt
-`terraform apply` or rollback, leaving an orphaned key if the workspace is
-lost. Before retrying an interrupted create, inspect
-`GET /api/v1/admin/keys` and verify whether the key was minted. Revoke any
-unpublished key on the gateway before clearing the managed resource's
-`crossplane.io/external-create-pending` annotation to allow a retry.
+`SIGTERM` cancels an in-flight `terraform apply`; `SIGKILL` can also interrupt
+rollback, leaving an orphaned key if the workspace is lost. Before retrying an
+interrupted create, inspect `GET /api/v1/admin/keys` and verify whether the key
+was minted. Revoke any unpublished key on the gateway before clearing the
+managed resource's `crossplane.io/external-create-pending` annotation to allow
+a retry.
+
+When `--enable-management-policies=false`, Crossplane Runtime accepts only
+default (`["*"]`) or empty (`[]`) `spec.managementPolicies` and intentionally
+rejects non-default policies (such as `["Observe"]`) so read-only resources are
+not silently promoted to read-write. Reset any non-default
+`spec.managementPolicies` before disabling the flag.
 
 To adopt an existing Config singleton, set the
 `crossplane.io/external-name: config` annotation explicitly. A new Config
