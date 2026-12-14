@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,7 +114,7 @@ func TestFixGeneratedExampleNamespacesReproducesCommittedExamples(t *testing.T) 
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(fixture)
-			if err != nil || string(got) != string(want) {
+			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("example differs after namespace fix: %s (%v)", got, err)
 			}
 		})

@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	stateFilename = "terraform.tfstate"
-	mainFilename  = "main.tf.json"
-	configKind    = "busbar_config"
+	stateFilename    = "terraform.tfstate"
+	mainFilename     = "main.tf.json"
+	configKind       = "busbar_config"
+	terraformNoInput = "-input=false"
 )
 
 // WorkspaceStore generates and initializes synchronous Terraform workspaces.
@@ -210,6 +211,8 @@ func fillRequiredReadParameters(attributes map[string]*schema.Schema, params map
 			params[name] = []any{}
 		case schema.TypeMap:
 			params[name] = map[string]any{}
+		case schema.TypeInvalid:
+			return fmt.Errorf("unsupported required terraform argument %q for observation", name)
 		default:
 			return fmt.Errorf("unsupported required terraform argument %q for observation", name)
 		}
@@ -281,7 +284,7 @@ func initialize(ctx context.Context, executor kexec.Interface, dir, version stri
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	args := []string{"init", "-input=false"}
+	args := []string{"init", terraformNoInput}
 	if err == nil {
 		args = append(args, "-upgrade")
 	}

@@ -56,9 +56,9 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 						object = item
 					}
 				}
-				group := "busbar.busbar.crossplane.io"
+				group := testClusterGroup
 				if scope == testScopeNamespaced {
-					group = "busbar.busbar.m.crossplane.io"
+					group = testNamespacedGroup
 				}
 				plural := map[string]string{testConfig: "configs", testHook: "hooks", "virtualkey": "virtualkeys"}[name]
 				crdData, err := os.ReadFile(filepath.Join("..", "package", "crds", group+"_"+plural+".yaml"))
@@ -191,7 +191,7 @@ func TestInstallExample(t *testing.T) {
 
 func TestConfigSecretReferenceAdmissionRule(t *testing.T) {
 	const requiredRule = "!('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies) || has(self.forProvider.documentSecretRef) || (has(self.initProvider) && has(self.initProvider.documentSecretRef))"
-	for _, group := range []string{"busbar.busbar.crossplane.io", "busbar.busbar.m.crossplane.io"} {
+	for _, group := range []string{testClusterGroup, testNamespacedGroup} {
 		t.Run(group, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "package", "crds", group+"_configs.yaml"))
 			if err != nil {

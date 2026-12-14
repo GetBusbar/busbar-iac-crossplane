@@ -123,9 +123,9 @@ func (e *externalClient) observeImport(ctx context.Context, tr resource.Terrafor
 	}
 	var args []string
 	if state.GetAttributes() == nil {
-		args = []string{terraformImport, "-input=false", "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
+		args = []string{terraformImport, terraformNoInput, "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
 	} else {
-		args = []string{"apply", "-refresh-only", "-auto-approve", "-input=false", "-lock=false", "-json"}
+		args = []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
 	}
 	absent, err := e.runObservation(ctx, dir, args)
 	if err != nil || absent {

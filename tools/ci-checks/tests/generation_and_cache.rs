@@ -110,6 +110,7 @@ fn generation_rollback_removes_new_output_and_restores_backups() {
         "bin/mv",
         r#"#!/bin/sh
 case "$1" in
+    */previous/*) ;;
     */busbar-generation.*/config/schema.json)
         echo 'forced installation failure' >&2
         exit 1 ;;

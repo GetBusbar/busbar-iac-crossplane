@@ -149,7 +149,7 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 func importFixture(t *testing.T, address string, action exectest.FakeAction) exectest.FakeCommandAction {
 	t.Helper()
 	return func(command string, args ...string) kexec.Cmd {
-		want := []string{terraformImport, "-input=false", "-lock=false", address, "recorded-id"}
+		want := []string{terraformImport, terraformNoInput, "-lock=false", address, "recorded-id"}
 		if command != "terraform" || !slices.Equal(args, want) {
 			t.Fatalf("import command = %s %v, want terraform %v", command, args, want)
 		}
@@ -350,7 +350,7 @@ func TestObserveOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 					importFixture(t, kind+"."+obj.GetName(), persistObservation(imported)),
 					func(command string, args ...string) kexec.Cmd {
-						want := []string{"apply", "-refresh-only", "-auto-approve", "-input=false", "-lock=false", "-json"}
+						want := []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
 						if command != "terraform" || !slices.Equal(args, want) {
 							t.Fatalf("refresh command = %s %v", command, args)
 						}

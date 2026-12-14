@@ -121,8 +121,8 @@ func TestPackagedVirtualKeyAdmission(t *testing.T) {
 		group string
 		scope string
 	}{
-		{"busbar.busbar.crossplane.io", testScopeCluster},
-		{"busbar.busbar.m.crossplane.io", testScopeNamespaced},
+		{testClusterGroup, testScopeCluster},
+		{testNamespacedGroup, testScopeNamespaced},
 	} {
 		t.Run(tc.scope, func(t *testing.T) {
 			props := servedSchema(t, tc.group+"_virtualkeys", "v1alpha1")
@@ -135,7 +135,7 @@ func TestPackagedVirtualKeyAdmission(t *testing.T) {
 				t.Fatalf("generated example missing spec")
 			}
 			ref, ok := genSpec["writeConnectionSecretToRef"].(map[string]any)
-			if !ok || ref["name"] == "" || ref["name"] == nil {
+			if !ok || ref[testFieldName] == "" || ref[testFieldName] == nil {
 				t.Fatalf("generated example missing writeConnectionSecretToRef.name: %#v", ref)
 			}
 			if tc.scope == testScopeCluster && (ref["namespace"] == "" || ref["namespace"] == nil) {
@@ -150,7 +150,7 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 	const secretRequired = "VirtualKey creation requires writeConnectionSecretToRef"
 	const initialImmutable = "Initial immutable fields cannot be added or removed"
 
-	for _, group := range []string{"busbar.busbar.crossplane.io", "busbar.busbar.m.crossplane.io"} {
+	for _, group := range []string{testClusterGroup, testNamespacedGroup} {
 		for _, tc := range []struct {
 			resource  string
 			original  map[string]any
@@ -159,13 +159,13 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 		}{
 			{
 				resource:  "virtualkeys",
-				original:  map[string]any{"name": "checkout", "allowedPools": []any{"primary"}, "issueAwsCredential": false},
-				immutable: map[string]any{"name": "renamed", "allowedPools": []any{"backup"}, "issueAwsCredential": true},
+				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "issueAwsCredential": false},
+				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "issueAwsCredential": true},
 				mutable:   map[string]any{"maxBudgetCents": float64(200)},
 			},
 			{
 				resource:  "hooks",
-				original:  map[string]any{"name": "ranker", "module": "plugin", "kind": "gate", "prompt": "ro", "user": "ro"},
+				original:  map[string]any{testFieldName: "ranker", "module": "plugin", "kind": "gate", "prompt": "ro", "user": "ro"},
 				immutable: map[string]any{"kind": "tap", "prompt": "no", "user": "no"},
 				mutable:   map[string]any{"priority": float64(10)},
 			},
@@ -199,13 +199,13 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 
 				spec := map[string]any{"managementPolicies": []any{"*"}, "forProvider": tc.original}
 				if tc.resource == "virtualkeys" {
-					ref := map[string]any{"name": "connection"}
-					cluster := group == "busbar.busbar.crossplane.io"
+					ref := map[string]any{testFieldName: "connection"}
+					cluster := group == testClusterGroup
 					if cluster {
 						ref["namespace"] = "default"
 					}
 					validate(spec, nil, secretRequired)
-					for _, key := range []string{"name", "namespace"} {
+					for _, key := range []string{testFieldName, "namespace"} {
 						if key == "namespace" && !cluster {
 							continue
 						}
