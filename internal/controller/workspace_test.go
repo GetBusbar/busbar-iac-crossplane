@@ -1180,3 +1180,44 @@ func TestObserveLateInitializeAdoptsMissingSpecFields(t *testing.T) {
 		t.Fatalf("expected module late-initialized to audit-plugin, got %v", obj.Spec.ForProvider.Module)
 	}
 }
+
+func TestInitializeRerunsOnProviderSourceChange(t *testing.T) {
+	dir := t.TempDir()
+	var calls []bool
+	run := func(_ context.Context, _ string, upgrade bool) ([]byte, error) {
+		calls = append(calls, upgrade)
+		return nil, nil
+	}
+	firstKey := "registry.example/one/busbar\n1.6.0"
+	secondKey := "registry.example/two/busbar\n1.6.0"
+	if err := initialize(t.Context(), run, dir, firstKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := initialize(t.Context(), run, dir, firstKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := initialize(t.Context(), run, dir, secondKey); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(calls, []bool{false, true}) {
+		t.Fatalf("init calls = %v, want [false true]", calls)
+	}
+}
+
+func TestPrepareStatePreservesCorruptStateErrorWithoutExternalName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, stateFilename)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "unrecorded-key", UID: uuid.NewUUID()}}
+	cfg := config.GetProvider().Resources[virtualKeyKind]
+	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+	producer, err := terraform.NewFileProducer(t.Context(), nopSecretClient{}, dir, obj, setup, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareState(t.Context(), producer); !errors.Is(err, errCorruptTerraformState) {
+		t.Fatalf("expected errCorruptTerraformState without external-name, got %v", err)
+	}
+}
