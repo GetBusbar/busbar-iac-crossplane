@@ -1,4 +1,4 @@
-package config
+package config_test
 
 import (
 	"testing"
@@ -11,6 +11,26 @@ func TestMergedParametersForProviderZeroValuesWin(t *testing.T) {
 	no, yes := false, true
 	zero, ten := float64(0), float64(10)
 	empty, nonEmpty := "", "initial"
+
+	wantHook := map[string]any{
+		"global":     false,
+		"default":    false,
+		"priority":   float64(0),
+		"timeout_ms": float64(0),
+		"module":     "",
+		"prompt":     "",
+		"user":       "",
+		"webhook":    "",
+		"socket":     "",
+	}
+	wantKey := map[string]any{
+		"enabled":    false,
+		"group":      "",
+		"expires_at": float64(0),
+		"expires_in": "",
+		"issue":      "",
+		"name":       "",
+	}
 
 	for _, tc := range []struct {
 		name string
@@ -47,17 +67,7 @@ func TestMergedParametersForProviderZeroValuesWin(t *testing.T) {
 					},
 				},
 			},
-			want: map[string]any{
-				"global":     false,
-				"default":    false,
-				"priority":   float64(0),
-				"timeout_ms": float64(0),
-				"module":     "",
-				"prompt":     "",
-				"user":       "",
-				"webhook":    "",
-				"socket":     "",
-			},
+			want: wantHook,
 		},
 		{
 			name: "namespaced Hook",
@@ -87,17 +97,7 @@ func TestMergedParametersForProviderZeroValuesWin(t *testing.T) {
 					},
 				},
 			},
-			want: map[string]any{
-				"global":     false,
-				"default":    false,
-				"priority":   float64(0),
-				"timeout_ms": float64(0),
-				"module":     "",
-				"prompt":     "",
-				"user":       "",
-				"webhook":    "",
-				"socket":     "",
-			},
+			want: wantHook,
 		},
 		{
 			name: "cluster VirtualKey",
@@ -121,14 +121,7 @@ func TestMergedParametersForProviderZeroValuesWin(t *testing.T) {
 					},
 				},
 			},
-			want: map[string]any{
-				"enabled":    false,
-				"group":      "",
-				"expires_at": float64(0),
-				"expires_in": "",
-				"issue":      "",
-				"name":       "",
-			},
+			want: wantKey,
 		},
 		{
 			name: "namespaced VirtualKey",
@@ -152,14 +145,7 @@ func TestMergedParametersForProviderZeroValuesWin(t *testing.T) {
 					},
 				},
 			},
-			want: map[string]any{
-				"enabled":    false,
-				"group":      "",
-				"expires_at": float64(0),
-				"expires_in": "",
-				"issue":      "",
-				"name":       "",
-			},
+			want: wantKey,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
