@@ -2,15 +2,20 @@ package controller
 
 import (
 	"context"
+	"errors"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/v1beta1"
 	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
 type usageNamespaceKey struct{}
@@ -52,19 +57,60 @@ func (c usageClient) List(ctx context.Context, list client.ObjectList, options .
 				return c.listUsages(ctx, list, opts, name)
 			}
 		}
+		return errors.New("ProviderConfigUsage list requires an exact ProviderConfig name")
 	}
 	return c.reader.List(ctx, list, options...)
 }
 
-func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opts *client.ListOptions, name string) error { //nolint:gocyclo // legacy and modern references have different fields
-	kind, _ := opts.LabelSelector.RequiresExactMatch(xpv1.LabelKeyProviderKind)
+func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opts *client.ListOptions, name string) error {
+	kind := c.resolveUsageKind(list, opts.LabelSelector)
 	requirements, selectable := opts.LabelSelector.Requirements()
 	if !selectable {
-		return c.reader.List(ctx, list, opts)
+		return nil
 	}
-	// Crossplane passes the full identity as labels. Read the usage references
-	// directly to handle both ordinary and hashed labels and records restored
-	// without labels.
+	selector := supplementaryUsageSelector(requirements)
+
+	seen := make(map[types.UID]bool)
+	var matches []runtime.Object
+	for _, filter := range []labels.Set{
+		{clients.ProviderConfigHashLabel: clients.ProviderConfigHash(kind, name)},
+		{xpv1.LabelKeyProviderName: clients.LegacyProviderNameLabel(name)},
+	} {
+		required, _ := filter.AsSelector().Requirements()
+		opts.LabelSelector = selector.Add(required...)
+		if err := c.reader.List(ctx, list, opts); err != nil {
+			return err
+		}
+		items, err := meta.ExtractListWithAlloc(list)
+		if err != nil {
+			return err
+		}
+		matches = appendMatchingUsages(matches, seen, items, name, kind)
+	}
+	return meta.SetList(list, matches)
+}
+
+func (c usageClient) resolveUsageKind(list client.ObjectList, selector labels.Selector) string {
+	if kind, exact := selector.RequiresExactMatch(xpv1.LabelKeyProviderKind); exact && kind != "" {
+		return kind
+	}
+	if _, modern := list.(*namespaced.ProviderConfigUsageList); modern && !c.scoped {
+		return namespaced.ClusterProviderConfigKind
+	}
+	return cluster.ProviderConfigKind
+}
+
+func appendMatchingUsages(matches []runtime.Object, seen map[types.UID]bool, items []runtime.Object, name, kind string) []runtime.Object {
+	for _, item := range items {
+		if obj, ok := item.(client.Object); ok && matchesUsage(obj, name, kind) && !seen[obj.GetUID()] {
+			matches = append(matches, item)
+			seen[obj.GetUID()] = true
+		}
+	}
+	return matches
+}
+
+func supplementaryUsageSelector(requirements labels.Requirements) labels.Selector {
 	selector := labels.NewSelector()
 	for i := range requirements {
 		switch requirements[i].Key() {
@@ -73,37 +119,19 @@ func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opt
 			selector = selector.Add(requirements[i])
 		}
 	}
-	opts.LabelSelector = selector
-	if err := c.reader.List(ctx, list, opts); err != nil {
-		return err
+	return selector
+}
+
+func matchesUsage(obj client.Object, name, kind string) bool {
+	switch usage := obj.(type) {
+	case *cluster.ProviderConfigUsage:
+		return kind == cluster.ProviderConfigKind && usage.GetProviderConfigReference().Name == name
+	case *namespaced.ProviderConfigUsage:
+		ref := usage.GetProviderConfigReference()
+		return ref.Name == name && ref.Kind == kind
+	default:
+		return false
 	}
-	switch usages := list.(type) {
-	case *cluster.ProviderConfigUsageList:
-		items := usages.Items[:0]
-		for i := range usages.Items {
-			if usages.Items[i].GetProviderConfigReference().Name == name {
-				items = append(items, usages.Items[i])
-			}
-		}
-		usages.Items = items
-	case *namespaced.ProviderConfigUsageList:
-		if kind == "" {
-			if c.scoped {
-				kind = namespaced.ProviderConfigKind
-			} else {
-				kind = namespaced.ClusterProviderConfigKind
-			}
-		}
-		items := usages.Items[:0]
-		for i := range usages.Items {
-			ref := usages.Items[i].GetProviderConfigReference()
-			if ref.Name == name && ref.Kind == kind {
-				items = append(items, usages.Items[i])
-			}
-		}
-		usages.Items = items
-	}
-	return nil
 }
 
 // ScopeUsage passes the reconciled config namespace to its usage-list client.

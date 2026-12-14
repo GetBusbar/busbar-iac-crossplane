@@ -28,6 +28,7 @@ const (
 	stateFilename    = "terraform.tfstate"
 	mainFilename     = "main.tf.json"
 	configKind       = "busbar_config"
+	hookKind         = "busbar_hook"
 	terraformNoInput = "-input=false"
 )
 
@@ -115,48 +116,53 @@ func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretCli
 	return dir, writeMainTF(dir, producer)
 }
 
-func prepareState(ctx context.Context, producer *terraform.FileProducer, tr resource.Terraformed, version string) error {
+func prepareState(ctx context.Context, producer *terraform.FileProducer, tr resource.Terraformed, version string) error { //nolint:gocyclo // validate the cached identity before resetting or seeding state
 	path := filepath.Join(producer.Dir, stateFilename)
 	state, err := readState(path)
 	if err != nil {
 		return err
 	}
 	externalName := meta.GetExternalName(tr)
-	if tr.GetTerraformResourceType() == configKind {
-		state, err = normalizeConfigState(state, externalName)
-		if err != nil {
-			return err
-		}
+	if tr.GetTerraformResourceType() == configKind && externalName != "" && externalName != "config" {
+		return errors.New("config adoption requires external-name: config")
 	}
-	if state.GetAttributes() != nil {
+	if id := stateIdentity(state, tr.GetTerraformResourceType()); id != "" && (id == externalName || (externalName == "" && !meta.WasDeleted(tr))) {
 		return nil
 	}
-	if externalName != "" && !meta.WasDeleted(tr) && !isObserveOnly(tr) {
-		return producer.EnsureTFState(ctx, externalName)
-	}
+	state = tfjson.NewStateV4()
 	state.TerraformVersion = version
 	state.Lineage = string(tr.GetUID())
-	return writeJSON(path, state)
+	if err := writeJSON(path, state); err != nil {
+		return err
+	}
+	if externalName != "" && !meta.WasDeleted(tr) && !isReadOrDeleteOnly(tr) {
+		return producer.EnsureTFState(ctx, externalName)
+	}
+	return nil
 }
 
-func normalizeConfigState(state *tfjson.StateV4, externalName string) (*tfjson.StateV4, error) {
-	if externalName != "" && externalName != "config" {
-		return nil, errors.New("config adoption requires external-name: config")
+func stateIdentity(state *tfjson.StateV4, kind string) string {
+	// Destroy acts on every instance. A workspace can address only one.
+	if state == nil || len(state.Resources) != 1 || len(state.Resources[0].Instances) != 1 {
+		return ""
 	}
-	if state.GetAttributes() == nil {
-		return state, nil
+	// The Hook Terraform schema uses name as its identity and has no id
+	// attribute. VirtualKeys and Config use the provider-assigned id.
+	key := "id"
+	if kind == hookKind {
+		key = "name"
 	}
-	var attributes struct {
-		ID string `json:"id"`
+	var attrs map[string]any
+	if tfjson.JSParser.Unmarshal(state.GetAttributes(), &attrs) != nil {
+		return ""
 	}
-	if err := tfjson.JSParser.Unmarshal(state.GetAttributes(), &attributes); err != nil {
-		return nil, err
-	}
-	if attributes.ID == "" {
-		return tfjson.NewStateV4(), nil
-	}
-	// Preserve state from an apply whose annotation update was interrupted.
-	return state, nil
+	id, _ := attrs[key].(string)
+	return id
+}
+
+func stateMatchesIdentity(state *tfjson.StateV4, tr resource.Terraformed) bool {
+	id := meta.GetExternalName(tr)
+	return id != "" && stateIdentity(state, tr.GetTerraformResourceType()) == id
 }
 
 func readState(path string) (*tfjson.StateV4, error) {
@@ -173,7 +179,7 @@ func readState(path string) (*tfjson.StateV4, error) {
 
 func writeMainTF(dir string, producer *terraform.FileProducer) error {
 	main := producer.BuildMainTF()
-	if isObserveOnly(producer.Resource) {
+	if isReadOrDeleteOnly(producer.Resource) {
 		resources := main["resource"].(map[string]any)
 		instances := resources[producer.Resource.GetTerraformResourceType()].(map[string]any)
 		params := instances[producer.Resource.GetName()].(map[string]any)
@@ -187,7 +193,7 @@ func writeMainTF(dir string, producer *terraform.FileProducer) error {
 }
 
 // Both import and refresh-only load the resource configuration. These values
-// satisfy required arguments for reads and never enter a mutating operation.
+// satisfy required arguments for reads and destroys, without entering apply plans.
 func fillRequiredReadParameters(attributes map[string]*schema.Schema, params map[string]any) error { //nolint:gocyclo // select schema-compatible values in one place
 	for name, attr := range attributes {
 		if !attr.Required || params[name] != nil {

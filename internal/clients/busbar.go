@@ -67,7 +67,7 @@ var restrictedPrefixes = []netip.Prefix{
 const keyEndpoint = "endpoint"
 
 // TerraformSetupBuilder returns a function that builds Terraform provider setup configuration.
-func TerraformSetupBuilder(version, providerSource, providerVersion string, reader client.Reader, proxy string) terraform.SetupFn {
+func TerraformSetupBuilder(version, providerSource, providerVersion string, reader client.Reader, proxy string, managementPoliciesEnabled bool) terraform.SetupFn {
 	return func(ctx context.Context, crClient client.Client, mg resource.Managed) (terraform.Setup, error) {
 		ps := terraform.Setup{
 			Version: version,
@@ -77,7 +77,7 @@ func TerraformSetupBuilder(version, providerSource, providerVersion string, read
 			},
 		}
 
-		pcSpec, namespaceOwned, err := resolveProviderConfig(ctx, crClient, reader, mg)
+		pcSpec, namespaceOwned, err := resolveProviderConfig(ctx, crClient, reader, mg, managementPoliciesEnabled)
 		if err != nil {
 			return terraform.Setup{}, errors.Wrap(err, "cannot resolve provider config")
 		}
@@ -185,34 +185,34 @@ func toSharedPCSpec(pc *clusterv1beta1.ProviderConfig) *namespacedv1beta1.Provid
 
 // resolveProviderConfig also reports whether the configuration is a namespaced
 // ProviderConfig, which namespace users control.
-func resolveProviderConfig(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.Managed) (*namespacedv1beta1.ProviderCredentials, bool, error) {
+func resolveProviderConfig(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.Managed, managementPoliciesEnabled bool) (*namespacedv1beta1.ProviderCredentials, bool, error) {
 	switch managed := mg.(type) {
 	case resource.LegacyManaged: //nolint:staticcheck // still handling cluster-scoped behavior
-		spec, err := resolveLegacy(ctx, crClient, reader, managed)
+		spec, err := resolveLegacy(ctx, crClient, reader, managed, managementPoliciesEnabled)
 		return spec, false, err
 	case resource.ModernManaged:
-		return resolveModern(ctx, crClient, reader, managed)
+		return resolveModern(ctx, crClient, reader, managed, managementPoliciesEnabled)
 	default:
 		return nil, false, errors.New("resource is not a managed resource")
 	}
 }
 
-func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.LegacyManaged) (*namespacedv1beta1.ProviderCredentials, error) { //nolint:staticcheck // still handling cluster-scoped behavior
+func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.LegacyManaged, managementPoliciesEnabled bool) (*namespacedv1beta1.ProviderCredentials, error) { //nolint:staticcheck // still handling cluster-scoped behavior
 	configRef := mg.GetProviderConfigReference()
 	if configRef == nil {
 		return nil, errors.New(errNoProviderConfig)
 	}
 	pc := &clusterv1beta1.ProviderConfig{}
 	key := client.ObjectKey{Name: configRef.Name}
-	if err := currentLegacyConfig(ctx, reader, key, pc, mg); err != nil {
+	if err := currentLegacyConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
 		return nil, errors.Join(err, clearStaleLegacyUsage(ctx, crClient, reader, mg))
 	}
 	uid := pc.GetUID()
-	t := resource.NewLegacyProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient}, &clusterv1beta1.ProviderConfigUsage{})
+	t := resource.NewLegacyProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient, owner: mg.GetUID()}, &clusterv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, errors.Wrap(err, errTrackUsage)
 	}
-	if err := currentLegacyConfig(ctx, reader, key, pc, mg); err != nil {
+	if err := currentLegacyConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
 		return nil, err
 	}
 	if uid != pc.GetUID() {
@@ -221,11 +221,11 @@ func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Re
 	return toSharedPCSpec(pc), nil
 }
 
-func currentLegacyConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc *clusterv1beta1.ProviderConfig, mg resource.LegacyManaged) error { //nolint:staticcheck // still handling cluster-scoped behavior
+func currentLegacyConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc *clusterv1beta1.ProviderConfig, mg resource.LegacyManaged, managementPoliciesEnabled bool) error { //nolint:staticcheck // still handling cluster-scoped behavior
 	if err := reader.Get(ctx, key, pc); err != nil {
 		return errors.Wrap(err, errGetProviderConfig)
 	}
-	if meta.WasDeleted(pc) && !deletingExternalResource(mg) {
+	if meta.WasDeleted(pc) && !deletingExternalResource(mg, managementPoliciesEnabled) {
 		return errors.New("referenced ProviderConfig is terminating")
 	}
 	return nil
@@ -247,7 +247,7 @@ func clearStaleLegacyUsage(ctx context.Context, c client.Client, reader client.R
 	return client.IgnoreNotFound(c.Delete(ctx, usage, client.Preconditions{UID: &uid, ResourceVersion: &version}))
 }
 
-func resolveModern(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.ModernManaged) (*namespacedv1beta1.ProviderCredentials, bool, error) {
+func resolveModern(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.ModernManaged, managementPoliciesEnabled bool) (*namespacedv1beta1.ProviderCredentials, bool, error) {
 	configRef := mg.GetProviderConfigReference()
 	if configRef == nil {
 		return nil, false, errors.New(errNoProviderConfig)
@@ -255,17 +255,17 @@ func resolveModern(ctx context.Context, crClient client.Client, reader client.Re
 
 	pc, key, err := modernConfigObject(configRef, mg.GetNamespace())
 	if err != nil {
-		return nil, false, err
+		return nil, false, errors.Join(err, clearStaleUsage(ctx, crClient, reader, mg))
 	}
-	if err := currentConfig(ctx, reader, key, pc, mg); err != nil {
+	if err := currentConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
 		return nil, false, errors.Join(err, clearStaleUsage(ctx, crClient, reader, mg))
 	}
 	uid := pc.GetUID()
-	t := resource.NewProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient}, &namespacedv1beta1.ProviderConfigUsage{})
+	t := resource.NewProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient, owner: mg.GetUID()}, &namespacedv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, false, errors.Wrap(err, errTrackUsage)
 	}
-	if err := currentConfig(ctx, reader, key, pc, mg); err != nil {
+	if err := currentConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
 		return nil, false, err
 	}
 	if uid != pc.GetUID() {
@@ -289,16 +289,16 @@ func modernConfigObject(ref *xpv1.ProviderConfigReference, namespace string) (cl
 	}
 }
 
-func currentConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc client.Object, mg resource.ModernManaged) error {
+func currentConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc client.Object, mg resource.ModernManaged, managementPoliciesEnabled bool) error {
 	if err := reader.Get(ctx, key, pc); err != nil {
 		return errors.Wrap(err, errGetProviderConfig)
 	}
 	if shared, ok := pc.(*namespacedv1beta1.ClusterProviderConfig); ok {
-		if !namespaceAllowed(shared.Spec.AllowedNamespaces, mg.GetNamespace()) && !deletionGranted(shared.Spec.DeletionGrants, mg) {
+		if !namespaceAllowed(shared.Spec.AllowedNamespaces, mg.GetNamespace()) && !deletionGranted(shared.Spec.DeletionGrants, mg, managementPoliciesEnabled) {
 			return errors.Errorf("%s %q", errNamespaceNotAllowed, pc.GetName())
 		}
 	}
-	if meta.WasDeleted(pc) && !deletingExternalResource(mg) {
+	if meta.WasDeleted(pc) && !deletingExternalResource(mg, managementPoliciesEnabled) {
 		return errors.New("referenced ProviderConfig is terminating")
 	}
 	return nil
@@ -335,23 +335,37 @@ func clearStaleUsage(ctx context.Context, c client.Client, reader client.Reader,
 	return client.IgnoreNotFound(c.Delete(ctx, usage, client.Preconditions{UID: &uid, ResourceVersion: &version}))
 }
 
-func deletingExternalResource(mg resource.Managed) bool {
+func deletingExternalResource(mg resource.Managed, managementPoliciesEnabled bool) bool {
 	if !meta.WasDeleted(mg) || meta.GetExternalName(mg) == "" {
 		return false
 	}
-	if legacy, ok := mg.(resource.Orphanable); ok && legacy.GetDeletionPolicy() == xpv1.DeletionOrphan {
+	if policies := mg.GetManagementPolicies(); explicitManagementPolicies(policies, managementPoliciesEnabled) {
+		return policiesAllowDelete(policies)
+	}
+	legacy, ok := mg.(resource.Orphanable)
+	return !ok || legacy.GetDeletionPolicy() != xpv1.DeletionOrphan
+}
+
+// Match Crossplane Runtime precedence: explicit management policies other
+// than the default ["*"] supersede legacy deletionPolicy: Orphan.
+func explicitManagementPolicies(policies xpv1.ManagementPolicies, enabled bool) bool {
+	if !enabled || len(policies) == 0 {
 		return false
 	}
-	for _, action := range mg.GetManagementPolicies() {
+	return len(policies) != 1 || policies[0] != xpv1.ManagementActionAll
+}
+
+func policiesAllowDelete(policies xpv1.ManagementPolicies) bool {
+	for _, action := range policies {
 		if action == xpv1.ManagementActionDelete || action == xpv1.ManagementActionAll {
 			return true
 		}
 	}
-	return len(mg.GetManagementPolicies()) == 0
+	return false
 }
 
-func deletionGranted(grants []namespacedv1beta1.DeletionGrant, mg resource.ModernManaged) bool {
-	if !deletingExternalResource(mg) || mg.GetUID() == "" {
+func deletionGranted(grants []namespacedv1beta1.DeletionGrant, mg resource.ModernManaged, managementPoliciesEnabled bool) bool {
+	if !deletingExternalResource(mg, managementPoliciesEnabled) || mg.GetUID() == "" {
 		return false
 	}
 	for _, grant := range grants {

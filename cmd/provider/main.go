@@ -187,7 +187,7 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 	if err != nil {
 		return errors.Wrap(err, "Cannot start namespaced egress proxy")
 	}
-	setupFn := clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion, mgr.GetAPIReader(), proxy)
+	setupFn := clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion, mgr.GetAPIReader(), proxy, *enableManagementPolicies)
 	newOptions := func(provider *ujconfig.Provider) tjcontroller.Options {
 		flags := &feature.Flags{}
 		return tjcontroller.Options{

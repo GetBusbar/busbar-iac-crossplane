@@ -15,6 +15,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	schemacel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
@@ -249,4 +250,55 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestProviderConfigAdmissionRejectsInjectedIdentity(t *testing.T) {
+	for _, name := range []string{
+		"busbar.crossplane.io_providerconfigs",
+		"busbar.m.crossplane.io_providerconfigs",
+		"busbar.m.crossplane.io_clusterproviderconfigs",
+	} {
+		t.Run(name, func(t *testing.T) {
+			props := servedSchema(t, name, "v1beta1")
+			source := props.Properties["spec"].Properties["credentials"].Properties["source"]
+			validator := admissionValidator(t, &source)
+			if errs := validation.ValidateCustomResource(field.NewPath("source"), "InjectedIdentity", validator); len(errs) == 0 {
+				t.Fatal("credentials.source accepted InjectedIdentity")
+			}
+			if errs := validation.ValidateCustomResource(field.NewPath("source"), "Secret", validator); len(errs) != 0 {
+				t.Fatalf("credentials.source rejected Secret: %v", errs)
+			}
+		})
+	}
+}
+
+const providerConfigRefField = "providerConfigRef"
+
+func TestNamespacedResourceAdmissionRestrictsProviderConfigKind(t *testing.T) {
+	for _, name := range []string{"configs", "hooks", "virtualkeys"} {
+		t.Run(name, func(t *testing.T) {
+			props := servedSchema(t, testNamespacedGroup+"_"+name, "v1alpha1")
+			ref := props.Properties["spec"].Properties[providerConfigRefField]
+			validator := admissionValidator(t, &ref)
+			for _, kind := range []string{"ProviderConfig", "ClusterProviderConfig", "ProviderConfgi"} {
+				errs := validation.ValidateCustomResource(field.NewPath(providerConfigRefField), map[string]any{"kind": kind, testFieldName: "default"}, validator)
+				if (len(errs) == 0) != (kind != "ProviderConfgi") {
+					t.Errorf("providerConfigRef.kind %q produced validation errors %v", kind, errs)
+				}
+			}
+		})
+	}
+}
+
+func admissionValidator(t *testing.T, props *apiextensionsv1.JSONSchemaProps) validation.SchemaValidator {
+	t.Helper()
+	var internal apiextensions.JSONSchemaProps
+	if err := apiextensionsv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(props, &internal, nil); err != nil {
+		t.Fatal(err)
+	}
+	validator, _, err := validation.NewSchemaValidator(&internal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return validator
 }

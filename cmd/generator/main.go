@@ -116,6 +116,30 @@ func generatedResourceReplacements(scope string) []replacement {
 	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "An explicit empty list denies every pool; omission permits all pools.", "")...)
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
 	replacements = append(replacements, lifecycleReplacements(scope)...)
+	if scope == scopeNamespaced {
+		replacements = append(replacements, providerConfigReferenceReplacements()...)
+	}
+	return replacements
+}
+
+func providerConfigReferenceReplacements() []replacement {
+	const managed = "zz_generated.managed.go"
+	files := []string{"zz_config_types.go", "zz_hook_types.go", "zz_virtualkey_types.go"}
+	replacements := make([]replacement, 0, 2+2*len(files))
+	replacements = append(replacements,
+		replacement{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
+		replacement{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
+	)
+	const (
+		oldV2Import = "\tv1 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v1\"\n\tv2 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v2\"\n)"
+		newV2Import = "\tv1 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v1\"\n)"
+	)
+	for _, file := range files {
+		replacements = append(replacements,
+			replacement{file, oldV2Import, newV2Import, 1},
+			replacement{file, "v2.ManagedResourceSpec", "ManagedResourceSpec", 1},
+		)
+	}
 	return replacements
 }
 

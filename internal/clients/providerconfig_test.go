@@ -57,6 +57,7 @@ func TestChangingProviderConfigReferenceClearsOldUsage(t *testing.T) {
 	for _, ref := range []xpv1.ProviderConfigReference{
 		{Kind: testProviderConfig, Name: "missing"},
 		{Kind: testClusterProviderConfig, Name: testShared},
+		{Kind: "ProviderConfgi", Name: testDefault},
 	} {
 		t.Run(ref.Name, func(t *testing.T) {
 			c := newClient(t, pc.DeepCopy(), target.DeepCopy(), credentialSecret(testTeamA, "operator"))
@@ -86,7 +87,7 @@ func TestProviderConfigRevalidatesUIDAfterTrackingUsage(t *testing.T) {
 	obj := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "fixture-uid"}}
 	obj.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testProviderConfig, Name: testDefault})
 	reader := &changedConfigReader{Reader: c}
-	fn := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", reader, "http://127.0.0.1:1")
+	fn := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", reader, "http://127.0.0.1:1", true)
 	if _, err := fn(context.Background(), c, obj); err == nil || !strings.Contains(err.Error(), "was replaced") {
 		t.Fatalf("setup with replaced config: %v", err)
 	}
@@ -135,11 +136,15 @@ func TestFilesystemCredentialsRejectSpecialAndOversizedFiles(t *testing.T) {
 
 func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 	name := strings.Repeat("a", 32) + "." + strings.Repeat("b", 32)
-	assertLabel := func(t *testing.T, usage client.Object, owner client.Object) {
+	assertLabel := func(t *testing.T, usage, owner client.Object, kind string) {
 		t.Helper()
 		label := usage.GetLabels()[xpv1.LabelKeyProviderName]
 		if label == "" || label == name || len(validation.IsValidLabelValue(label)) != 0 || !metav1.IsControlledBy(usage, owner) {
 			t.Fatalf("usage has invalid label or controller: %#v", usage)
+		}
+		hash := usage.GetLabels()[ProviderConfigHashLabel]
+		if len(hash) != 32 || len(validation.IsValidLabelValue(hash)) != 0 || hash != ProviderConfigHash(kind, name) {
+			t.Fatalf("usage has invalid identity hash: %q", hash)
 		}
 	}
 	t.Run("legacy", func(t *testing.T) {
@@ -149,7 +154,7 @@ func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 		c := newClient(t, pc, short)
 		mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "legacy-user"}}
 		mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
-		if _, err := resolveLegacy(ctx, c, c, mg); err != nil {
+		if _, err := resolveLegacy(ctx, c, c, mg, true); err != nil {
 			t.Fatal(err)
 		}
 		usage := &clusterv1beta1.ProviderConfigUsage{}
@@ -158,15 +163,26 @@ func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 			t.Fatalf("ordinary usage label = %q (%v)", usage.Labels[xpv1.LabelKeyProviderName], err)
 		}
 		mg.SetProviderConfigReference(&xpv1.Reference{Name: name})
-		if _, err := resolveLegacy(ctx, c, c, mg); err != nil {
+		if _, err := resolveLegacy(ctx, c, c, mg, true); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.Get(ctx, key, usage); err != nil || usage.GetProviderConfigReference().Name != name {
 			t.Fatalf("legacy usage = %#v (%v)", usage, err)
 		}
-		assertLabel(t, usage, mg)
+		assertLabel(t, usage, mg, testProviderConfig)
+		delete(usage.Labels, ProviderConfigHashLabel)
+		if err := c.Update(ctx, usage); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := resolveLegacy(ctx, c, c, mg, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, key, usage); err != nil {
+			t.Fatal(err)
+		}
+		assertLabel(t, usage, mg, testProviderConfig)
 		mg.SetProviderConfigReference(&xpv1.Reference{Name: "missing"})
-		if _, err := resolveLegacy(ctx, c, c, mg); err == nil {
+		if _, err := resolveLegacy(ctx, c, c, mg, true); err == nil {
 			t.Fatal("missing config accepted")
 		}
 		if err := c.Get(ctx, key, usage); !apierrors.IsNotFound(err) {
@@ -187,7 +203,7 @@ func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 			mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "modern-user"}}
 			ref := xpv1.ProviderConfigReference{Name: name, Kind: tc.kind}
 			mg.SetProviderConfigReference(&ref)
-			if _, _, err := resolveModern(ctx, c, c, mg); err != nil {
+			if _, _, err := resolveModern(ctx, c, c, mg, true); err != nil {
 				t.Fatal(err)
 			}
 			usage := &namespacedv1beta1.ProviderConfigUsage{}
@@ -195,13 +211,48 @@ func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 			if err := c.Get(ctx, key, usage); err != nil || usage.GetProviderConfigReference() != ref {
 				t.Fatalf("modern usage = %#v (%v)", usage, err)
 			}
-			assertLabel(t, usage, mg)
+			assertLabel(t, usage, mg, tc.kind)
 			mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Name: "missing", Kind: tc.kind})
-			if _, _, err := resolveModern(ctx, c, c, mg); err == nil {
+			if _, _, err := resolveModern(ctx, c, c, mg, true); err == nil {
 				t.Fatal("missing config accepted")
 			}
 			if err := c.Get(ctx, key, usage); !apierrors.IsNotFound(err) {
 				t.Fatalf("stale modern usage remains: %v", err)
+			}
+		})
+	}
+}
+
+func TestTerminatingLegacyProviderConfigDeletionPolicy(t *testing.T) {
+	now := metav1.Now()
+	pc := &clusterv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{
+		Name: testDefault, DeletionTimestamp: &now, Finalizers: []string{"fixture-finalizer"},
+	}}
+	for _, tc := range []struct {
+		name     string
+		policies xpv1.ManagementPolicies
+		enabled  bool
+		want     bool
+	}{
+		{"observe and delete", xpv1.ManagementPolicies{xpv1.ManagementActionObserve, xpv1.ManagementActionDelete}, true, true},
+		{"default all policies defers to orphan", xpv1.ManagementPolicies{xpv1.ManagementActionAll}, true, false},
+		{"observe only", xpv1.ManagementPolicies{xpv1.ManagementActionObserve}, true, false},
+		{"feature disabled", xpv1.ManagementPolicies{xpv1.ManagementActionDelete}, false, false},
+		{"empty policies", nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClient(t, pc.DeepCopy())
+			mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "deleting-user", DeletionTimestamp: &now}}
+			mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
+			mg.SetDeletionPolicy(xpv1.DeletionOrphan)
+			mg.SetManagementPolicies(tc.policies)
+			meta.SetExternalName(mg, "deleting-key")
+			_, err := resolveLegacy(t.Context(), c, c, mg, tc.enabled)
+			if tc.want && err != nil {
+				t.Fatalf("terminating ProviderConfig refused authorized deletion: %v", err)
+			}
+			if !tc.want && (err == nil || !strings.Contains(err.Error(), "is terminating")) {
+				t.Fatalf("terminating ProviderConfig should refuse credential resolution: %v", err)
 			}
 		})
 	}
