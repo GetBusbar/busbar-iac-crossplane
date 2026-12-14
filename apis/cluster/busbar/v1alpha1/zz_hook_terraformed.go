@@ -135,6 +135,10 @@ func (tr *Hook) GetMergedParameters(shouldMergeInitProvider bool) (map[string]an
 	// overwrite to true, we need to set it back to false, we don't
 	// want to overwrite the forProvider fields with the initProvider
 	// fields.
+	// Keep explicit zero-valued forProvider fields (false, 0, "") from being overwritten by mergo's empty-value check.
+	for k := range params {
+		delete(initParams, k)
+	}
 	err = mergo.Merge(&params, initParams, mergo.WithSliceDeepCopy, func(c *mergo.Config) {
 		c.Overwrite = false
 	})

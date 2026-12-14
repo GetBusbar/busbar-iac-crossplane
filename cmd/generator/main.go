@@ -125,9 +125,30 @@ func generatedResourceReplacements(scope string) []replacement {
 	}
 	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "Preserve explicitly configured pool lists, including an explicit empty list.", "")...)
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
+	replacements = append(replacements, mergedParametersReplacements()...)
 	replacements = append(replacements, lifecycleReplacements(scope)...)
 	if scope == scopeNamespaced {
 		replacements = append(replacements, providerConfigReferenceReplacements()...)
+	}
+	return replacements
+}
+
+func mergedParametersReplacements() []replacement {
+	old := `err = mergo.Merge(&params, initParams, mergo.WithSliceDeepCopy, func(c *mergo.Config) {
+	c.Overwrite = false
+})`
+	new := `// Keep explicit zero-valued forProvider fields (false, 0, "") from being overwritten by mergo's empty-value check.
+for k := range params {
+	delete(initParams, k)
+}
+err = mergo.Merge(&params, initParams, mergo.WithSliceDeepCopy, func(c *mergo.Config) {
+	c.Overwrite = false
+})`
+	oldNorm, newNorm := normalize(old), normalize(new)
+	files := []string{"zz_config_terraformed.go", "zz_hook_terraformed.go", "zz_virtualkey_terraformed.go"}
+	replacements := make([]replacement, 0, len(files))
+	for _, file := range files {
+		replacements = append(replacements, replacement{file, oldNorm, newNorm, 1})
 	}
 	return replacements
 }
