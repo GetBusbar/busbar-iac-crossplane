@@ -13,4 +13,6 @@ spec:
   forProvider:
     allowedPools:
     - smart
+    expiresIn: 90d
+    group: engineering
     name: checkout-service

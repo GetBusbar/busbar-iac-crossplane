@@ -22,8 +22,8 @@ type ConfigInitParameters struct {
 
 type ConfigObservation struct {
 
-	// local; resets to 0 on gateway restart.
-	// The monotonic config version after the last apply. Process-local; resets to 0 on gateway restart.
+	// (Number) Records the gateway's durable config_generation on both apply and refresh. Apply reads it from the response ETag or GET /config, and uses the readback version on older gateways that omit config_generation.
+	// Records the gateway's durable config_generation on both apply and refresh. Apply reads it from the response ETag or GET /config, and uses the readback version on older gateways that omit config_generation.
 	ConfigVersion *float64 `json:"configVersion,omitempty" tf:"config_version,omitempty"`
 
 	// (String) Fixed singleton id (always "config").

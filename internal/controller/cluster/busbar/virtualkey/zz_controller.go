@@ -40,12 +40,9 @@ func Setup(mgr ctrl.Manager, o tjcontroller.Options) error {
 	name := managed.ControllerName(v1alpha1.VirtualKey_GroupVersionKind.String())
 	var initializers managed.InitializerChain
 	eventHandler := handler.NewEventHandler(handler.WithLogger(o.Logger.WithValues("gvk", v1alpha1.VirtualKey_GroupVersionKind)))
-	ac := tjcontroller.NewAPICallbacks(mgr, xpresource.ManagedKind(v1alpha1.VirtualKey_GroupVersionKind), tjcontroller.WithEventHandler(eventHandler))
 	store := busbarcontroller.NewWorkspaceStore(o.Logger, o.Features)
 	opts := []managed.ReconcilerOption{
-		managed.WithExternalConnecter(busbarcontroller.NewConnector(mgr.GetClient(), store, o.SetupFn, o.Provider.Resources["busbar_virtual_key"], tjcontroller.WithLogger(o.Logger), tjcontroller.WithConnectorEventHandler(eventHandler),
-			tjcontroller.WithCallbackProvider(ac),
-		)),
+		managed.WithExternalConnecter(busbarcontroller.NewConnector(mgr.GetClient(), store, o.SetupFn, o.Provider.Resources["busbar_virtual_key"], tjcontroller.WithLogger(o.Logger), tjcontroller.WithConnectorEventHandler(eventHandler))),
 		managed.WithLogger(o.Logger.WithValues("controller", name)),
 		managed.WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name))),
 		managed.WithFinalizer(terraform.NewWorkspaceFinalizer(store, xpresource.NewAPIFinalizer(mgr.GetClient(), managed.FinalizerName))),

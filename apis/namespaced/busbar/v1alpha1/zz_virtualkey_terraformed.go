@@ -21,7 +21,7 @@ func (mg *VirtualKey) GetTerraformResourceType() string {
 
 // GetConnectionDetailsMapping for this VirtualKey
 func (tr *VirtualKey) GetConnectionDetailsMapping() map[string]string {
-	return map[string]string{"aws_secret_access_key": "status.atProvider.awsSecretAccessKey", "secret": "status.atProvider.secret"}
+	return map[string]string{"issued_secret": "status.atProvider.issuedSecret", "token": "status.atProvider.token"}
 }
 
 // GetObservation of this VirtualKey
@@ -34,7 +34,7 @@ func (tr *VirtualKey) GetObservation() (map[string]any, error) {
 	if err := json.TFParser.Unmarshal(o, &base); err != nil {
 		return nil, err
 	}
-	// An explicit empty list denies every pool; omission permits all pools.
+	// Preserve explicitly configured pool lists, including an explicit empty list.
 	if tr.Status.AtProvider.AllowedPools != nil && len(tr.Status.AtProvider.AllowedPools) == 0 {
 		base["allowed_pools"] = []any{}
 	}
@@ -73,7 +73,7 @@ func (tr *VirtualKey) GetParameters() (map[string]any, error) {
 	if err := json.TFParser.Unmarshal(p, &base); err != nil {
 		return nil, err
 	}
-	// An explicit empty list denies every pool; omission permits all pools.
+	// Preserve explicitly configured pool lists, including an explicit empty list.
 	if tr.Spec.ForProvider.AllowedPools != nil && len(tr.Spec.ForProvider.AllowedPools) == 0 {
 		base["allowed_pools"] = []any{}
 	}
@@ -104,7 +104,7 @@ func (tr *VirtualKey) GetInitParameters() (map[string]any, error) {
 	if err := json.TFParser.Unmarshal(p, &base); err != nil {
 		return nil, err
 	}
-	// An explicit empty list denies every pool; omission permits all pools.
+	// Preserve explicitly configured pool lists, including an explicit empty list.
 	if tr.Spec.InitProvider.AllowedPools != nil && len(tr.Spec.InitProvider.AllowedPools) == 0 {
 		base["allowed_pools"] = []any{}
 	}
@@ -155,7 +155,10 @@ func (tr *VirtualKey) LateInitialize(attrs []byte) (bool, error) {
 	opts := []resource.GenericLateInitializerOption{
 		resource.WithZeroValueJSONOmitEmptyFilter(resource.CNameWildcard),
 		resource.WithNameFilter("AllowedPools"),
-		resource.WithNameFilter("IssueAwsCredential"),
+		resource.WithNameFilter("ExpiresAt"),
+		resource.WithNameFilter("ExpiresIn"),
+		resource.WithNameFilter("Issue"),
+		resource.WithNameFilter("Labels"),
 		resource.WithNameFilter("Name"),
 	}
 
@@ -165,5 +168,5 @@ func (tr *VirtualKey) LateInitialize(attrs []byte) (bool, error) {
 
 // GetTerraformSchemaVersion returns the associated Terraform schema version
 func (tr *VirtualKey) GetTerraformSchemaVersion() int {
-	return 0
+	return 1
 }

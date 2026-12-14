@@ -84,8 +84,6 @@ type ProviderConfigUsageList struct {
 	Items           []ProviderConfigUsage `json:"items"`
 }
 
-// +kubebuilder:object:root=true
-
 // A ClusterProviderConfigSpec defines the desired state of a ClusterProviderConfig.
 type ClusterProviderConfigSpec struct {
 	// Credentials required to authenticate to this provider.
@@ -107,6 +105,8 @@ type DeletionGrant struct {
 	ResourceUID  string `json:"resourceUID"`
 	ExternalName string `json:"externalName"`
 }
+
+// +kubebuilder:object:root=true
 
 // A ClusterProviderConfig configures the busbar provider.
 // +kubebuilder:subresource:status

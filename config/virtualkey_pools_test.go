@@ -67,7 +67,7 @@ func decodeVirtualKeyPools(t *testing.T, factory func() virtualKeyPools, fixture
 	return key
 }
 
-// An omitted restriction permits all pools; an explicit empty list permits none.
+// Preserve the distinction between omitted and explicit empty pool lists on the wire.
 // Compare wire values as JSON so nil and an empty collection cannot compare equal.
 func assertPoolValue(t *testing.T, values map[string]any, field, want string) {
 	t.Helper()

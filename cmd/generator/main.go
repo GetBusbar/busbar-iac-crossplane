@@ -14,21 +14,31 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] == "" {
-		panic("root directory is required to be given as argument")
+	if err := run(os.Args[1:]); err != nil {
+		panic(err)
 	}
-	rootDir := os.Args[1]
-	absRootDir, err := filepath.Abs(rootDir)
+}
+
+func run(args []string) error {
+	postAngryjet := len(args) > 0 && args[0] == "--post-angryjet"
+	if postAngryjet {
+		args = args[1:]
+	}
+	if len(args) == 0 || args[0] == "" {
+		return fmt.Errorf("root directory is required to be given as argument")
+	}
+	absRootDir, err := filepath.Abs(args[0])
 	if err != nil {
-		panic(fmt.Sprintf("cannot calculate the absolute path with %s: %v", rootDir, err))
+		return fmt.Errorf("cannot calculate the absolute path with %s: %w", args[0], err)
+	}
+	if postAngryjet {
+		return fixGeneratedManagedMethods(absRootDir)
 	}
 	pipeline.Run(config.GetProvider(), config.GetProviderNamespaced(), absRootDir)
 	if err := fixGeneratedResources(absRootDir); err != nil {
-		panic(err)
+		return err
 	}
-	if err := fixGeneratedWiring(absRootDir); err != nil {
-		panic(err)
-	}
+	return fixGeneratedWiring(absRootDir)
 }
 
 // replacement is one exact rewrite of generated source, expected count times.
@@ -113,7 +123,7 @@ func generatedResourceReplacements(scope string) []replacement {
 		new := "var next " + setter.typ + "\nif err := json.TFParser.Unmarshal(p, &next); err != nil {\n\treturn err\n}\n" + setter.target + " = next\nreturn nil"
 		replacements = append(replacements, replacement{"zz_virtualkey_terraformed.go", normalize(old), normalize(new), 1})
 	}
-	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "An explicit empty list denies every pool; omission permits all pools.", "")...)
+	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "Preserve explicitly configured pool lists, including an explicit empty list.", "")...)
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
 	replacements = append(replacements, lifecycleReplacements(scope)...)
 	if scope == scopeNamespaced {
@@ -122,14 +132,39 @@ func generatedResourceReplacements(scope string) []replacement {
 	return replacements
 }
 
-func providerConfigReferenceReplacements() []replacement {
+func fixGeneratedManagedMethods(root string) error {
+	dir := filepath.Join(root, "apis", scopeNamespaced, "busbar", "v1alpha1")
+	generated, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = generated.Close() }()
+	for _, r := range managedMethodReplacements() {
+		data, readErr := generated.ReadFile(r.file)
+		if readErr != nil {
+			return readErr
+		}
+		if bytes.Count(data, []byte(r.new)) == r.count && bytes.Count(data, []byte(r.old)) == 0 {
+			continue
+		}
+		if err := applyReplacements(generated, dir, []replacement{r}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func managedMethodReplacements() []replacement {
 	const managed = "zz_generated.managed.go"
+	return []replacement{
+		{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
+		{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
+	}
+}
+
+func providerConfigReferenceReplacements() []replacement {
 	files := []string{"zz_config_types.go", "zz_hook_types.go", "zz_virtualkey_types.go"}
-	replacements := make([]replacement, 0, 2+2*len(files))
-	replacements = append(replacements,
-		replacement{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
-		replacement{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
-	)
+	replacements := make([]replacement, 0, 2*len(files))
 	const (
 		oldV2Import = "\tv1 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v1\"\n\tv2 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v2\"\n)"
 		newV2Import = "\tv1 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v1\"\n)"

@@ -14,129 +14,151 @@ import (
 )
 
 // +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
-// +kubebuilder:validation:XValidation:rule="has(self.issueAwsCredential) == has(oldSelf.issueAwsCredential) && (!has(self.issueAwsCredential) || self.issueAwsCredential == oldSelf.issueAwsCredential)",message="issueAwsCredential is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.expiresAt) == has(oldSelf.expiresAt) && (!has(self.expiresAt) || self.expiresAt == oldSelf.expiresAt)",message="expiresAt is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.expiresIn) == has(oldSelf.expiresIn) && (!has(self.expiresIn) || self.expiresIn == oldSelf.expiresIn)",message="expiresIn is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.issue) == has(oldSelf.issue) && (!has(self.issue) || self.issue == oldSelf.issue)",message="issue is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable. Replace the managed resource to change it."
 type VirtualKeyInitParameters struct {
 
-	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
-	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+	// (List of String) Pools this key may target: a list names those pools, ["*"] is every pool, and an omitted or empty list reaches none (deny by default). Immutable; replace the managed resource to change it.
+	// Pools this key may target: a list names those pools, ["*"] is every pool, and an omitted or empty list reaches none (deny by default). Immutable; replace the managed resource to change it.
 	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
-	// (String, Deprecated) Unsupported since busbar 1.5; configure budget windows on gateway groups.
-	// Unsupported since busbar 1.5; configure budget windows on gateway groups.
-	BudgetPeriod *string `json:"budgetPeriod,omitempty" tf:"budget_period,omitempty"`
+	// enable a disabled key. Changed in place.
+	// Whether the key resolves. New keys default to true. Omitting enabled on an existing key preserves its current value. Set enabled = true to re-enable a disabled key. Changed in place.
+	Enabled *bool `json:"enabled,omitempty" tf:"enabled,omitempty"`
 
-	// style access-key-id + secret access key (SigV4/Bedrock inbound auth). Both are returned only at creation. Immutable.
-	// When true, also mint an AWS-style access-key-id + secret access key (SigV4/Bedrock inbound auth). Both are returned only at creation. Immutable.
-	IssueAwsCredential *bool `json:"issueAwsCredential,omitempty" tf:"issue_aws_credential,omitempty"`
+	// (Number) Token expiry in Unix seconds. Set it for an absolute expiry, or read the expiry the gateway chose. Immutable; replace the managed resource to change it.
+	// Token expiry in Unix seconds. Set it for an absolute expiry, or read the expiry the gateway chose. Immutable; replace the managed resource to change it.
+	ExpiresAt *float64 `json:"expiresAt,omitempty" tf:"expires_at,omitempty"`
 
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure spend limits on gateway groups.
-	// Unsupported since busbar 1.5; configure spend limits on gateway groups.
-	MaxBudgetCents *float64 `json:"maxBudgetCents,omitempty" tf:"max_budget_cents,omitempty"`
+	// (String) Token lifetime as a duration (7d, 24h, 30m, 3600s). Conflicts with expires_at. Unset with expires_at unset uses the gateway's default lifetime. Immutable; replace the managed resource to change it.
+	// Token lifetime as a duration (7d, 24h, 30m, 3600s). Conflicts with expires_at. Unset with expires_at unset uses the gateway's default lifetime. Immutable; replace the managed resource to change it.
+	ExpiresIn *string `json:"expiresIn,omitempty" tf:"expires_in,omitempty"`
+
+	// (String) The existing gateway group this key binds to; its budgets and rate limits apply to the key. Unset means no group (authenticated, unlimited). Changed in place.
+	// The existing gateway group this key binds to; its budgets and rate limits apply to the key. Unset means no group (authenticated, unlimited). Changed in place.
+	Group *string `json:"group,omitempty" tf:"group,omitempty"`
+
+	// style SigV4 credentials). Returned once at creation. Immutable; replace the managed resource to change it.
+	// Also mint an issued credential of this kind beside the token: the kind an admitted auth plugin declares (sigv4 for AWS-style SigV4 credentials). Returned once at creation. Immutable; replace the managed resource to change it.
+	Issue *string `json:"issue,omitempty" tf:"issue,omitempty"`
+
+	// time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
+	// Mint-time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
+	// +mapType=granular
+	Labels map[string]*string `json:"labels,omitempty" tf:"labels,omitempty"`
 
 	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	Name *string `json:"name,omitempty" tf:"name,omitempty"`
-
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	RpmLimit *float64 `json:"rpmLimit,omitempty" tf:"rpm_limit,omitempty"`
-
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	TpmLimit *float64 `json:"tpmLimit,omitempty" tf:"tpm_limit,omitempty"`
 }
 
 type VirtualKeyObservation struct {
 
-	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
-	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+	// (List of String) Pools this key may target: a list names those pools, ["*"] is every pool, and an omitted or empty list reaches none (deny by default). Immutable; replace the managed resource to change it.
+	// Pools this key may target: a list names those pools, ["*"] is every pool, and an omitted or empty list reaches none (deny by default). Immutable; replace the managed resource to change it.
 	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
-	// style access key id, when issue_aws_credential is true. Returned only at creation.
-	// AWS-style access key id, when issue_aws_credential is true. Returned only at creation.
-	AwsAccessKeyID *string `json:"awsAccessKeyId,omitempty" tf:"aws_access_key_id,omitempty"`
-
-	// (String, Deprecated) Unsupported since busbar 1.5; configure budget windows on gateway groups.
-	// Unsupported since busbar 1.5; configure budget windows on gateway groups.
-	BudgetPeriod *string `json:"budgetPeriod,omitempty" tf:"budget_period,omitempty"`
-
-	// (Number) Epoch seconds the key was minted.
-	// Epoch seconds the key was minted.
+	// (Number) Unix seconds the key was minted.
+	// Unix seconds the key was minted.
 	CreatedAt *float64 `json:"createdAt,omitempty" tf:"created_at,omitempty"`
 
-	// of-band via the admin API.
-	// Whether the key currently resolves. A key is created enabled; disable it out-of-band via the admin API.
+	// enable a disabled key. Changed in place.
+	// Whether the key resolves. New keys default to true. Omitting enabled on an existing key preserves its current value. Set enabled = true to re-enable a disabled key. Changed in place.
 	Enabled *bool `json:"enabled,omitempty" tf:"enabled,omitempty"`
+
+	// (Number) Token expiry in Unix seconds. Set it for an absolute expiry, or read the expiry the gateway chose. Immutable; replace the managed resource to change it.
+	// Token expiry in Unix seconds. Set it for an absolute expiry, or read the expiry the gateway chose. Immutable; replace the managed resource to change it.
+	ExpiresAt *float64 `json:"expiresAt,omitempty" tf:"expires_at,omitempty"`
+
+	// (String) Token lifetime as a duration (7d, 24h, 30m, 3600s). Conflicts with expires_at. Unset with expires_at unset uses the gateway's default lifetime. Immutable; replace the managed resource to change it.
+	// Token lifetime as a duration (7d, 24h, 30m, 3600s). Conflicts with expires_at. Unset with expires_at unset uses the gateway's default lifetime. Immutable; replace the managed resource to change it.
+	ExpiresIn *string `json:"expiresIn,omitempty" tf:"expires_in,omitempty"`
+
+	// (String) The existing gateway group this key binds to; its budgets and rate limits apply to the key. Unset means no group (authenticated, unlimited). Changed in place.
+	// The existing gateway group this key binds to; its budgets and rate limits apply to the key. Unset means no group (authenticated, unlimited). Changed in place.
+	Group *string `json:"group,omitempty" tf:"group,omitempty"`
 
 	// assigned key id (e.g. vk_0123456789abcdef).
 	ID *string `json:"id,omitempty" tf:"id,omitempty"`
 
-	// style access-key-id + secret access key (SigV4/Bedrock inbound auth). Both are returned only at creation. Immutable.
-	// When true, also mint an AWS-style access-key-id + secret access key (SigV4/Bedrock inbound auth). Both are returned only at creation. Immutable.
-	IssueAwsCredential *bool `json:"issueAwsCredential,omitempty" tf:"issue_aws_credential,omitempty"`
+	// style SigV4 credentials). Returned once at creation. Immutable; replace the managed resource to change it.
+	// Also mint an issued credential of this kind beside the token: the kind an admitted auth plugin declares (sigv4 for AWS-style SigV4 credentials). Returned once at creation. Immutable; replace the managed resource to change it.
+	Issue *string `json:"issue,omitempty" tf:"issue,omitempty"`
 
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure spend limits on gateway groups.
-	// Unsupported since busbar 1.5; configure spend limits on gateway groups.
-	MaxBudgetCents *float64 `json:"maxBudgetCents,omitempty" tf:"max_budget_cents,omitempty"`
+	// (String) Public id of the issued credential (for sigv4, the AWS access key id), when issue is set. Returned only at creation.
+	// Public id of the issued credential (for sigv4, the AWS access key id), when issue is set. Returned only at creation.
+	IssuedPublicID *string `json:"issuedPublicId,omitempty" tf:"issued_public_id,omitempty"`
+
+	// time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
+	// Mint-time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
+	// +mapType=granular
+	Labels map[string]*string `json:"labels,omitempty" tf:"labels,omitempty"`
 
 	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	Name *string `json:"name,omitempty" tf:"name,omitempty"`
 
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	RpmLimit *float64 `json:"rpmLimit,omitempty" tf:"rpm_limit,omitempty"`
-
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	TpmLimit *float64 `json:"tpmLimit,omitempty" tf:"tpm_limit,omitempty"`
+	// (String) The key's disposition: active, disabled, revoked or expired.
+	// The key's disposition: active, disabled, revoked or expired.
+	State *string `json:"state,omitempty" tf:"state,omitempty"`
 }
 
 // +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
-// +kubebuilder:validation:XValidation:rule="has(self.issueAwsCredential) == has(oldSelf.issueAwsCredential) && (!has(self.issueAwsCredential) || self.issueAwsCredential == oldSelf.issueAwsCredential)",message="issueAwsCredential is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.expiresAt) == has(oldSelf.expiresAt) && (!has(self.expiresAt) || self.expiresAt == oldSelf.expiresAt)",message="expiresAt is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.expiresIn) == has(oldSelf.expiresIn) && (!has(self.expiresIn) || self.expiresIn == oldSelf.expiresIn)",message="expiresIn is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.issue) == has(oldSelf.issue) && (!has(self.issue) || self.issue == oldSelf.issue)",message="issue is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable. Replace the managed resource to change it."
 type VirtualKeyParameters struct {
 
-	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
-	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+	// (List of String) Pools this key may target: a list names those pools, ["*"] is every pool, and an omitted or empty list reaches none (deny by default). Immutable; replace the managed resource to change it.
+	// Pools this key may target: a list names those pools, ["*"] is every pool, and an omitted or empty list reaches none (deny by default). Immutable; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
 	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
-	// (String, Deprecated) Unsupported since busbar 1.5; configure budget windows on gateway groups.
-	// Unsupported since busbar 1.5; configure budget windows on gateway groups.
+	// enable a disabled key. Changed in place.
+	// Whether the key resolves. New keys default to true. Omitting enabled on an existing key preserves its current value. Set enabled = true to re-enable a disabled key. Changed in place.
 	// +kubebuilder:validation:Optional
-	BudgetPeriod *string `json:"budgetPeriod,omitempty" tf:"budget_period,omitempty"`
+	Enabled *bool `json:"enabled,omitempty" tf:"enabled,omitempty"`
 
-	// style access-key-id + secret access key (SigV4/Bedrock inbound auth). Both are returned only at creation. Immutable.
-	// When true, also mint an AWS-style access-key-id + secret access key (SigV4/Bedrock inbound auth). Both are returned only at creation. Immutable.
+	// (Number) Token expiry in Unix seconds. Set it for an absolute expiry, or read the expiry the gateway chose. Immutable; replace the managed resource to change it.
+	// Token expiry in Unix seconds. Set it for an absolute expiry, or read the expiry the gateway chose. Immutable; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
-	IssueAwsCredential *bool `json:"issueAwsCredential,omitempty" tf:"issue_aws_credential,omitempty"`
+	ExpiresAt *float64 `json:"expiresAt,omitempty" tf:"expires_at,omitempty"`
 
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure spend limits on gateway groups.
-	// Unsupported since busbar 1.5; configure spend limits on gateway groups.
+	// (String) Token lifetime as a duration (7d, 24h, 30m, 3600s). Conflicts with expires_at. Unset with expires_at unset uses the gateway's default lifetime. Immutable; replace the managed resource to change it.
+	// Token lifetime as a duration (7d, 24h, 30m, 3600s). Conflicts with expires_at. Unset with expires_at unset uses the gateway's default lifetime. Immutable; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
-	MaxBudgetCents *float64 `json:"maxBudgetCents,omitempty" tf:"max_budget_cents,omitempty"`
+	ExpiresIn *string `json:"expiresIn,omitempty" tf:"expires_in,omitempty"`
+
+	// (String) The existing gateway group this key binds to; its budgets and rate limits apply to the key. Unset means no group (authenticated, unlimited). Changed in place.
+	// The existing gateway group this key binds to; its budgets and rate limits apply to the key. Unset means no group (authenticated, unlimited). Changed in place.
+	// +kubebuilder:validation:Optional
+	Group *string `json:"group,omitempty" tf:"group,omitempty"`
+
+	// style SigV4 credentials). Returned once at creation. Immutable; replace the managed resource to change it.
+	// Also mint an issued credential of this kind beside the token: the kind an admitted auth plugin declares (sigv4 for AWS-style SigV4 credentials). Returned once at creation. Immutable; replace the managed resource to change it.
+	// +kubebuilder:validation:Optional
+	Issue *string `json:"issue,omitempty" tf:"issue,omitempty"`
+
+	// time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
+	// Mint-time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
+	// +kubebuilder:validation:Optional
+	// +mapType=granular
+	Labels map[string]*string `json:"labels,omitempty" tf:"labels,omitempty"`
 
 	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
 	Name *string `json:"name,omitempty" tf:"name,omitempty"`
-
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// +kubebuilder:validation:Optional
-	RpmLimit *float64 `json:"rpmLimit,omitempty" tf:"rpm_limit,omitempty"`
-
-	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// Unsupported since busbar 1.5; configure rate limits on gateway groups.
-	// +kubebuilder:validation:Optional
-	TpmLimit *float64 `json:"tpmLimit,omitempty" tf:"tpm_limit,omitempty"`
 }
 
 // VirtualKeySpec defines the desired state of VirtualKey
 // +kubebuilder:validation:XValidation:rule="(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0 && size(self.writeConnectionSecretToRef.namespace) > 0)",message="VirtualKey creation requires writeConnectionSecretToRef."
-// +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.issueAwsCredential) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.issueAwsCredential) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
+// +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.expiresAt) && !has(self.initProvider.expiresIn) && !has(self.initProvider.issue) && !has(self.initProvider.labels) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.expiresAt) && !has(oldSelf.initProvider.expiresIn) && !has(oldSelf.initProvider.issue) && !has(oldSelf.initProvider.labels) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type VirtualKeySpec struct {
 	v1.ResourceSpec `json:",inline"`
 	ForProvider     VirtualKeyParameters `json:"forProvider"`
@@ -163,7 +185,7 @@ type VirtualKeyStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:storageversion
 
-// VirtualKey is the Schema for the VirtualKeys API. A signed, expiring busbar virtual key scoped to pools. The bearer token is returned once at creation and stored as a sensitive value. Budget and rate limits belong to gateway groups in busbar 1.5 and later; legacy key limit attributes are rejected.
+// VirtualKey is the Schema for the VirtualKeys API. A busbar virtual key: a signed, expiring bearer token. A key is pure identity: budgets and rate limits live on the gateway group it binds to. Access is deny by default: a key reaches only the pools in allowed_pools. The token is returned once at creation and stored as a sensitive value.
 // +kubebuilder:printcolumn:name="SYNCED",type="string",JSONPath=".status.conditions[?(@.type=='Synced')].status"
 // +kubebuilder:printcolumn:name="READY",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"
 // +kubebuilder:printcolumn:name="EXTERNAL-NAME",type="string",JSONPath=".metadata.annotations.crossplane\\.io/external-name"

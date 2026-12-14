@@ -5,9 +5,10 @@ metadata:
 spec:
   forProvider:
     name: team-alpha
+    group: engineering
     allowedPools:
       - default
-    issueAwsCredential: false
+    expiresIn: 90d
   writeConnectionSecretToRef:
     name: team-alpha-key
     namespace: crossplane-system
