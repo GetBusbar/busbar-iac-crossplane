@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
@@ -39,6 +41,10 @@ const (
 	hookKind             = "busbar_hook"
 	terraformNoInput     = "-input=false"
 	terraformResourceKey = "resource"
+	legacyAWSAccessKey   = "aws_access_key_id"
+	legacyAWSSecretKey   = "aws_secret_access_key"
+	issuedPublicID       = "issued_public_id"
+	issuedSecret         = "issued_secret"
 )
 
 // WorkspaceStore generates and initializes synchronous Terraform workspaces.
@@ -76,7 +82,9 @@ func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretC
 	proxy := setup.ClientMetadata[clients.NamespaceOwned]
 	executor := clients.TerraformExecutor(proxy)
 	if !s.disableCLI {
-		if err := initialize(ctx, executor, dir, setup.Requirement.Version); err != nil {
+		if err := initialize(ctx, func(ctx context.Context, dir string, upgrade bool) ([]byte, error) {
+			return clients.RunTerraformInit(ctx, dir, proxy, upgrade)
+		}, dir, setup.Requirement.Version); err != nil {
 			return nil, err
 		}
 	}
@@ -201,7 +209,7 @@ func repairReconstructedState(path string, producer *terraform.FileProducer) err
 	tr := producer.Resource
 	kind := tr.GetTerraformResourceType()
 	recorded := tr.GetAnnotations()[appliedSensitiveDigestAnnotation]
-	if kind != virtualKeyKind && recorded == "" {
+	if kind != virtualKeyKind && sensitiveInputAttribute(kind) == "" {
 		return nil
 	}
 	state, err := readState(path)
@@ -230,24 +238,28 @@ func repairReconstructedState(path string, producer *terraform.FileProducer) err
 func migrateSigV4Attributes(attrs map[string]any) bool {
 	// Upjet reads both cluster and local connection Secret references via
 	// GetSecretData and copies attribute.* keys into the reconstructed state.
-	public, hasPublic := attrs["aws_access_key_id"]
-	secret, hasSecret := attrs["aws_secret_access_key"]
+	public, hasPublic := attrs[legacyAWSAccessKey]
+	secret, hasSecret := attrs[legacyAWSSecretKey]
 	if !hasPublic && !hasSecret {
 		return false
 	}
-	delete(attrs, "aws_access_key_id")
-	delete(attrs, "aws_secret_access_key")
-	if id, _ := attrs["issued_public_id"].(string); id == "" {
-		if hasPublic {
-			attrs["issued_public_id"] = public
-		}
-		if hasSecret {
-			attrs["issued_secret"] = secret
-		}
-		if issue, _ := attrs["issue"].(string); issue == "" {
-			attrs["issue"] = "sigv4"
-		}
+	migratedPublic := migrateStringAttribute(attrs, issuedPublicID, public)
+	migratedSecret := migrateStringAttribute(attrs, issuedSecret, secret)
+	if issue, _ := attrs["issue"].(string); issue == "" && (migratedPublic || migratedSecret) {
+		attrs["issue"] = "sigv4"
 	}
+	delete(attrs, legacyAWSAccessKey)
+	delete(attrs, legacyAWSSecretKey)
+	return true
+}
+
+func migrateStringAttribute(attrs map[string]any, key string, legacy any) bool {
+	value, _ := legacy.(string)
+	current, _ := attrs[key].(string)
+	if value == "" || current != "" {
+		return false
+	}
+	attrs[key] = value
 	return true
 }
 
@@ -258,7 +270,8 @@ func markSensitiveRotation(attrs map[string]any, producer *terraform.FileProduce
 	desired := instances[producer.Resource.GetName()].(map[string]any)
 	attribute := sensitiveInputAttribute(kind)
 	value, ok := desired[attribute].(string)
-	if attribute == "" || !ok || sensitiveDigest(value) == recorded {
+	// A missing digest means the prior value is unknown, just like a mismatch.
+	if !ok || sensitiveDigest(value) == recorded {
 		return false
 	}
 	attrs[attribute] = sensitiveRotationSentinel(value)
@@ -452,7 +465,7 @@ func terraformLabel(name string) string {
 	return fmt.Sprintf("_resource_%x", sha256.Sum256([]byte(name)))
 }
 
-func initialize(ctx context.Context, executor kexec.Interface, dir, version string) error {
+func initialize(ctx context.Context, run func(context.Context, string, bool) ([]byte, error), dir, version string) error {
 	path := filepath.Join(dir, ".busbar-provider-version")
 	current, err := os.ReadFile(path) //nolint:gosec // path is inside the managed resource's UID workspace
 	if err == nil && string(current) == version {
@@ -461,17 +474,37 @@ func initialize(ctx context.Context, executor kexec.Interface, dir, version stri
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	args := []string{"init", terraformNoInput}
-	if err == nil {
-		args = append(args, "-upgrade")
-	}
-	if output, err := runTerraform(ctx, executor, dir, args...); err != nil {
+	upgrade := err == nil
+	if output, err := run(ctx, dir, upgrade); err != nil {
 		if cause := ctx.Err(); cause != nil {
-			return fmt.Errorf("initialize Terraform workspace: %w", cause)
+			return fmt.Errorf("%s: %w", summarizeTerraformInitError(nil, cause), cause)
 		}
-		return fmt.Errorf("initialize Terraform workspace: %s", initFailureCategory(string(output)))
+		return fmt.Errorf("initialize Terraform workspace: %s", summarizeTerraformInitError(output, err))
 	}
 	return os.WriteFile(path, []byte(version), 0o600)
+}
+
+func summarizeTerraformInitError(output []byte, err error) string {
+	switch {
+	case errors.Is(err, osexec.ErrNotFound), errors.Is(err, kexec.ErrExecutableNotFound), errors.Is(err, os.ErrNotExist):
+		return "terraform executable not found"
+	case errors.Is(err, os.ErrPermission):
+		return "terraform executable permission denied"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "terraform init timed out"
+	case errors.Is(err, context.Canceled):
+		return "terraform init canceled"
+	}
+	var exitErr kexec.ExitError
+	var processExitErr *osexec.ExitError
+	if len(output) == 0 && !errors.As(err, &exitErr) && !errors.As(err, &processExitErr) {
+		var errno syscall.Errno
+		if errors.As(err, &errno) {
+			return "could not launch terraform executable: " + errno.Error()
+		}
+		return "could not launch terraform executable"
+	}
+	return initFailureCategory(string(output))
 }
 
 func initFailureCategory(output string) string {
@@ -489,7 +522,7 @@ func initFailureCategory(output string) string {
 }
 
 func runTerraform(ctx context.Context, executor kexec.Interface, dir string, args ...string) ([]byte, error) {
-	cmd := executor.CommandContext(ctx, "terraform", args...)
+	cmd := executor.CommandContext(ctx, "terraform", args...) //nolint:gosec // fixed terraform binary and internally constructed arguments
 	cmd.SetEnv(os.Environ())
 	cmd.SetDir(dir)
 	return cmd.CombinedOutput()

@@ -20,9 +20,20 @@ import (
 	authv1 "k8s.io/api/authorization/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/controller"
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/testutil"
 )
+
+func TestGracefulShutdownCoversUnpublishedKeyRollback(t *testing.T) {
+	const rollbackBudget = controller.UnpublishedKeyRollbackBudget
+	var options ctrl.Options
+	setGracefulShutdown(&options)
+	if options.GracefulShutdownTimeout == nil || *options.GracefulShutdownTimeout <= rollbackBudget {
+		t.Fatalf("manager graceful shutdown timeout must exceed %s", rollbackBudget)
+	}
+}
 
 // fakeAPIServer answers the discovery and SelfSubjectAccessReview requests the
 // provider makes before its manager starts. Every other request is a 404.
