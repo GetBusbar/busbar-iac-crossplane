@@ -82,8 +82,8 @@ func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretC
 	proxy := setup.ClientMetadata[clients.NamespaceOwned]
 	executor := clients.TerraformExecutor(proxy)
 	if !s.disableCLI {
-		if err := initialize(ctx, func(ctx context.Context, dir string, args ...string) ([]byte, error) {
-			return clients.RunTerraformInit(ctx, dir, proxy, args...)
+		if err := initialize(ctx, func(ctx context.Context, dir string, upgrade bool) ([]byte, error) {
+			return clients.RunTerraformInit(ctx, dir, proxy, upgrade)
 		}, dir, setup.Requirement.Version); err != nil {
 			return nil, err
 		}
@@ -465,7 +465,7 @@ func terraformLabel(name string) string {
 	return fmt.Sprintf("_resource_%x", sha256.Sum256([]byte(name)))
 }
 
-func initialize(ctx context.Context, run func(context.Context, string, ...string) ([]byte, error), dir, version string) error {
+func initialize(ctx context.Context, run func(context.Context, string, bool) ([]byte, error), dir, version string) error {
 	path := filepath.Join(dir, ".busbar-provider-version")
 	current, err := os.ReadFile(path) //nolint:gosec // path is inside the managed resource's UID workspace
 	if err == nil && string(current) == version {
@@ -474,11 +474,8 @@ func initialize(ctx context.Context, run func(context.Context, string, ...string
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	args := []string{"init", terraformNoInput}
-	if err == nil {
-		args = append(args, "-upgrade")
-	}
-	if output, err := run(ctx, dir, args...); err != nil {
+	upgrade := err == nil
+	if output, err := run(ctx, dir, upgrade); err != nil {
 		if cause := ctx.Err(); cause != nil {
 			return fmt.Errorf("%s: %w", summarizeTerraformInitError(nil, cause), cause)
 		}
@@ -525,7 +522,7 @@ func initFailureCategory(output string) string {
 }
 
 func runTerraform(ctx context.Context, executor kexec.Interface, dir string, args ...string) ([]byte, error) {
-	cmd := executor.CommandContext(ctx, "terraform", args...)
+	cmd := executor.CommandContext(ctx, "terraform", args...) //nolint:gosec // fixed terraform binary and internally constructed arguments
 	cmd.SetEnv(os.Environ())
 	cmd.SetDir(dir)
 	return cmd.CombinedOutput()

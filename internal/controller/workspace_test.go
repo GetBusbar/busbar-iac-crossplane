@@ -1090,9 +1090,9 @@ func TestWorkspaceForProviderZeroValuesOverrideInitProvider(t *testing.T) {
 func TestTerraformInitDiagnostic(t *testing.T) {
 	const token = "init-fixture-secret"
 	const path = "/private/fixture-mirror"
-	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
-		if len(args) == 0 || args[0] != "init" {
-			t.Fatalf("unexpected Terraform arguments: %v", args)
+	run := func(_ context.Context, _ string, upgrade bool) ([]byte, error) {
+		if upgrade {
+			t.Fatal("initial terraform init unexpectedly requested -upgrade")
 		}
 		output := "provider was not found in any of the search locations: " + path + " " + token
 		return []byte(output), exectest.FakeExitError{Status: 1}
@@ -1119,7 +1119,7 @@ func TestTerraformInitLaunchDiagnostic(t *testing.T) {
 		{"unknown launch error", errors.New(path), "could not launch terraform executable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			run := func(context.Context, string, ...string) ([]byte, error) { return nil, tc.err }
+			run := func(context.Context, string, bool) ([]byte, error) { return nil, tc.err }
 			err := initialize(t.Context(), run, t.TempDir(), "fixture-version")
 			if err == nil || !strings.HasSuffix(err.Error(), tc.want) || strings.Contains(err.Error(), path) {
 				t.Fatalf("unexpected init launch diagnostic: %v", err)

@@ -9,18 +9,6 @@ import (
 	"k8s.io/utils/exec"
 )
 
-// RunTerraformInit preserves launch errors that k8s.io/utils/exec reduces to
-// ErrExecutableNotFound.
-func RunTerraformInit(ctx context.Context, dir, proxy string, args ...string) ([]byte, error) {
-	cmd := osexec.CommandContext(ctx, "terraform", args...) //nolint:gosec // fixed executable and internally generated arguments
-	cmd.Dir = dir
-	cmd.Env = os.Environ()
-	if proxy != "" {
-		cmd.Env = tenantEnvironment(cmd.Env, proxy)
-	}
-	return cmd.CombinedOutput()
-}
-
 // TerraformExecutor isolates namespace-owned Terraform processes.
 func TerraformExecutor(proxy string) exec.Interface {
 	return terraformExecutor{Interface: exec.New(), proxy: proxy}
@@ -32,7 +20,7 @@ type terraformExecutor struct {
 }
 
 func (e terraformExecutor) CommandContext(ctx context.Context, name string, args ...string) exec.Cmd {
-	return terraformCommand{Cmd: e.Interface.CommandContext(ctx, name, args...), proxy: e.proxy}
+	return terraformCommand{Cmd: e.Interface.CommandContext(ctx, name, args...), proxy: e.proxy} //nolint:gosec // implements k8s.io/utils/exec.Interface for Upjet terraform invocations
 }
 
 type terraformCommand struct {
@@ -62,4 +50,21 @@ func tenantEnvironment(env []string, proxy string) []string {
 	}
 	return append(filtered, "HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "NO_PROXY=",
 		"https_proxy="+proxy, "http_proxy="+proxy, "no_proxy=")
+}
+
+// RunTerraformInit preserves launch errors that k8s.io/utils/exec reduces to
+// ErrExecutableNotFound.
+func RunTerraformInit(ctx context.Context, dir, proxy string, upgrade bool) ([]byte, error) {
+	var cmd *osexec.Cmd
+	if upgrade {
+		cmd = osexec.CommandContext(ctx, "terraform", "init", "-input=false", "-upgrade") //nolint:gosec // fixed terraform binary and literal arguments
+	} else {
+		cmd = osexec.CommandContext(ctx, "terraform", "init", "-input=false") //nolint:gosec // fixed terraform binary and literal arguments
+	}
+	cmd.Dir = dir
+	cmd.Env = os.Environ()
+	if proxy != "" {
+		cmd.Env = tenantEnvironment(cmd.Env, proxy)
+	}
+	return cmd.CombinedOutput()
 }
