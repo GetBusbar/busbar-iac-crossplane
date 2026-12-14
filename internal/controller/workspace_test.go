@@ -16,6 +16,8 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	xpresource "github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
+	upjet "github.com/crossplane/upjet/v2/pkg/controller"
 	"github.com/crossplane/upjet/v2/pkg/resource"
 	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
@@ -38,6 +40,8 @@ import (
 	"github.com/GetBusbar/busbar-iac-crossplane/config"
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
+
+const testProviderSource = "getbusbar/busbar"
 
 func TestTerraformLiteralRoundTrip(t *testing.T) {
 	for _, literal := range []string{
@@ -66,7 +70,7 @@ func TestConfigWorkspaceStartsWithoutSyntheticResource(t *testing.T) {
 		obj := &cluster.Config{ObjectMeta: metav1.ObjectMeta{Name: "2.config", UID: uuid.NewUUID()}}
 		meta.SetExternalName(obj, identity)
 		t.Cleanup(func() { _ = store.Remove(obj) })
-		setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+		setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 		cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
 		if _, err := store.Workspace(context.Background(), nil, obj, setup, cfg); err != nil {
 			t.Fatal(err)
@@ -143,7 +147,7 @@ func TestWorkspaceStateUsesExternalIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
-			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 			if _, err := store.Workspace(t.Context(), nil, obj, setup, cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -229,7 +233,7 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 func importFixture(t *testing.T, address string, action exectest.FakeAction) exectest.FakeCommandAction {
 	t.Helper()
 	return func(command string, args ...string) kexec.Cmd {
-		want := []string{terraformImport, terraformNoInput, "-lock=false", address, recordedID}
+		want := []string{terraformImport, terraformNoInput, terraformNoLock, address, recordedID}
 		if command != "terraform" || !slices.Equal(args, want) {
 			t.Fatalf("import command = %s %v, want terraform %v", command, args, want)
 		}
@@ -383,7 +387,7 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				t.Cleanup(func() { _ = store.Remove(obj) })
 
 				cfg := config.GetProvider().Resources[kind]
-				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 				dir := workspaceDir(obj)
 				path := filepath.Join(dir, stateFilename)
 				prepare := func() {
@@ -439,7 +443,7 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 					importFixture(t, kind+"."+obj.GetName(), persistObservation(imported)),
 					func(command string, args ...string) kexec.Cmd {
-						want := []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
+						want := []string{terraformApply, "-refresh-only", "-auto-approve", terraformNoInput, terraformNoLock, "-json"}
 						if command != "terraform" || !slices.Equal(args, want) {
 							t.Fatalf("refresh command = %s %v", command, args)
 						}
@@ -514,8 +518,8 @@ func TestTerraformObservationDiagnostics(t *testing.T) {
 		cancelCtx bool
 	}{
 		{"deadline", terraformImport, context.DeadlineExceeded, "import failed: context deadline exceeded", false},
-		{"canceled", "apply", context.Canceled, "refresh failed: context canceled", true},
-		{"gateway", "apply", exectest.FakeExitError{Status: 1}, "refresh failed (exit status 1): gateway error", false},
+		{"canceled", terraformApply, context.Canceled, "refresh failed: context canceled", true},
+		{"gateway", terraformApply, exectest.FakeExitError{Status: 1}, "refresh failed (exit status 1): gateway error", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -546,16 +550,113 @@ func TestTerraformObservationDiagnostics(t *testing.T) {
 	}
 }
 
+type workspaceWithExecutor struct {
+	*WorkspaceStore
+	executor kexec.Interface
+}
+
+func (s workspaceWithExecutor) Workspace(ctx context.Context, secrets resource.SecretClient, tr resource.Terraformed, setup terraform.Setup, cfg *ujconfig.Resource) (*terraform.Workspace, error) {
+	dir, err := s.prepare(ctx, secrets, tr, setup, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return terraform.NewWorkspace(dir, terraform.WithExecutor(s.executor), terraform.WithFilterFn(terraformOutputFilter(setup))), nil
+}
+
+type nopSecretClient struct{}
+
+func (nopSecretClient) GetSecretData(context.Context, *xpv1.SecretReference) (map[string][]byte, error) {
+	return nil, nil
+}
+
+func (nopSecretClient) GetSecretValue(context.Context, xpv1.SecretKeySelector) ([]byte, error) {
+	return nil, nil
+}
+
+func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.T) {
+	obj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "ranker", UID: uuid.NewUUID()}}
+	obj.SetManagementPolicies(xpv1.ManagementPolicies{})
+	obj.SetConditions(xpv1.Available())
+	meta.SetExternalName(obj, recordedID)
+	dir := workspaceDir(obj)
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	t.Cleanup(func() { _ = store.Remove(obj) })
+	executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
+		func(command string, args ...string) kexec.Cmd {
+			want := []string{terraformApply, "-refresh-only", "-auto-approve", terraformNoInput, terraformNoLock, "-json"}
+			if command != "terraform" || !slices.Equal(args, want) {
+				t.Fatalf("expected refresh, got %s %v", command, args)
+			}
+			return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{
+				func() ([]byte, []byte, error) {
+					state := fixtureState(`{"name":"recorded-id","priority":20,"module":"plugin"}`)
+					return nil, nil, writeJSON(filepath.Join(dir, stateFilename), state)
+				},
+			}}
+		},
+	}}
+	cfg := config.GetProvider().Resources[hookKind]
+	upstream := upjet.NewConnector(fake.NewClientBuilder().Build(), workspaceWithExecutor{store, executor},
+		func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
+			return terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}, nil
+		}, cfg)
+	base, err := upstream.Connect(t.Context(), obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := readState(filepath.Join(dir, stateFilename))
+	if err != nil || !stateMatchesIdentity(state, obj) {
+		t.Fatalf("expected the recorded Hook identity in the workspace: %v", err)
+	}
+	external := &externalClient{ExternalClient: base, managementPoliciesEnabled: false}
+	got, err := external.Observe(t.Context(), obj)
+	if err != nil || !got.ResourceExists || executor.CommandCalls != 1 {
+		t.Fatalf("observation = %#v, %v (%d Terraform calls)", got, err, executor.CommandCalls)
+	}
+	if policies := obj.GetManagementPolicies(); policies == nil || len(policies) != 0 {
+		t.Fatalf("original empty policies were altered: %v", policies)
+	}
+	if obj.Status.AtProvider.Priority == nil || *obj.Status.AtProvider.Priority != 20 ||
+		obj.Spec.ForProvider.Module == nil || *obj.Spec.ForProvider.Module != "plugin" ||
+		!got.ResourceLateInitialized || meta.GetExternalName(obj) != recordedID {
+		t.Fatalf("observation or late initialization was lost: spec=%#v status=%#v", obj.Spec.ForProvider, obj.Status.AtProvider)
+	}
+}
+
+func assertPreventDestroy(t *testing.T, tr resource.Terraformed, want bool) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(workspaceDir(tr), mainFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var main struct {
+		Resource map[string]map[string]struct {
+			Lifecycle struct {
+				PreventDestroy *bool `json:"prevent_destroy"`
+			} `json:"lifecycle"`
+		} `json:"resource"`
+	}
+	if err := json.Unmarshal(data, &main); err != nil {
+		t.Fatal(err)
+	}
+	actual := main.Resource[tr.GetTerraformResourceType()][terraformLabel(tr.GetName())].Lifecycle.PreventDestroy
+	if actual == nil || *actual != want {
+		t.Fatalf("expected prevent_destroy = %t in %s", want, mainFilename)
+	}
+}
+
 func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 	writeErr := errors.New("connection Secret write failed")
 	revokeErr := errors.New("gateway failed to revoke key")
 	for _, tc := range []struct {
 		name       string
 		cleanupErr error
+		stateID    string
 		message    string
 	}{
-		{"revoked", nil, "newly minted key revoked"},
-		{"revocation failed", revokeErr, "manual cleanup may be required"},
+		{"revoked", nil, recordedID, "newly minted key revoked"},
+		{"revocation failed", revokeErr, recordedID, "manual cleanup may be required"},
+		{"foreign state", nil, "other-key", "does not match the newly minted key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -574,30 +675,56 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 			}).Build()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			revocations := 0
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
+			executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
+				func(command string, args ...string) kexec.Cmd {
+					if command != "terraform" || len(args) == 0 || args[0] != "destroy" {
+						t.Fatalf("expected destroy, got %s %v", command, args)
+					}
+					assertPreventDestroy(t, obj, false)
+					return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{
+						func() ([]byte, []byte, error) { return nil, nil, tc.cleanupErr },
+					}}
+				},
+			}}
+			ws, err := (workspaceWithExecutor{store, executor}).Workspace(ctx, nopSecretClient{}, obj, setup, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
 			external := &externalClient{kube: kube, ExternalClient: managed.ExternalClientFns{
 				CreateFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+					assertPreventDestroy(t, obj, true)
+					if err := writeJSON(filepath.Join(workspaceDir(obj), stateFilename), fixtureState(`{"id":"`+tc.stateID+`"}`)); err != nil {
+						t.Fatal(err)
+					}
 					meta.SetExternalName(mg, recordedID)
 					cancel()
 					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{"credential": []byte("minted")}}, nil
 				},
 				DeleteFn: func(cleanupCtx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
-					revocations++
 					if cleanupCtx.Err() != nil || meta.GetExternalName(mg) != recordedID {
 						t.Fatalf("revocation received an invalid context or key identity: %v", cleanupCtx.Err())
 					}
 					if _, bounded := cleanupCtx.Deadline(); !bounded {
 						t.Fatal("revocation has no deadline")
 					}
-					return managed.ExternalDelete{}, tc.cleanupErr
+					return managed.ExternalDelete{}, ws.Destroy(cleanupCtx)
 				},
 			}}
 			got, err := external.Create(ctx, obj)
-			if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), tc.message) || len(got.ConnectionDetails) != 0 || revocations != 1 {
-				t.Fatalf("failed publication = %#v, %v (%d revocations)", got, err, revocations)
+			wantCalls := 1
+			if tc.stateID != recordedID {
+				wantCalls = 0
 			}
-			if tc.cleanupErr != nil && !errors.Is(err, tc.cleanupErr) {
-				t.Fatalf("publication error dropped the revocation cause: %v", err)
+			if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), tc.message) || len(got.ConnectionDetails) != 0 || executor.CommandCalls != wantCalls {
+				t.Fatalf("failed publication = %#v, %v (%d revocations)", got, err, executor.CommandCalls)
+			}
+			assertPreventDestroy(t, obj, true)
+			if meta.WasDeleted(obj) {
+				t.Fatal("rollback marked the managed resource for deletion")
 			}
 		})
 	}

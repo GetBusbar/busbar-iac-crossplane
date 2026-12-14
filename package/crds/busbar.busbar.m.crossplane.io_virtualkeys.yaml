@@ -121,10 +121,6 @@ spec:
                     change it.
                   rule: has(self.expiresIn) == has(oldSelf.expiresIn) && (!has(self.expiresIn)
                     || self.expiresIn == oldSelf.expiresIn)
-                - message: issue is immutable. Replace the managed resource to change
-                    it.
-                  rule: has(self.issue) == has(oldSelf.issue) && (!has(self.issue)
-                    || self.issue == oldSelf.issue)
                 - message: labels is immutable. Replace the managed resource to change
                     it.
                   rule: has(self.labels) == has(oldSelf.labels) && (!has(self.labels)
@@ -205,10 +201,6 @@ spec:
                     change it.
                   rule: has(self.expiresIn) == has(oldSelf.expiresIn) && (!has(self.expiresIn)
                     || self.expiresIn == oldSelf.expiresIn)
-                - message: issue is immutable. Replace the managed resource to change
-                    it.
-                  rule: has(self.issue) == has(oldSelf.issue) && (!has(self.issue)
-                    || self.issue == oldSelf.issue)
                 - message: labels is immutable. Replace the managed resource to change
                     it.
                   rule: has(self.labels) == has(oldSelf.labels) && (!has(self.labels)
@@ -292,10 +284,9 @@ spec:
                 the managed resource to change them.
               rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider)
                 ? !has(self.initProvider.allowedPools) && !has(self.initProvider.expiresAt)
-                && !has(self.initProvider.expiresIn) && !has(self.initProvider.issue)
-                && !has(self.initProvider.labels) && !has(self.initProvider.name)
-                : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.expiresAt)
-                && !has(oldSelf.initProvider.expiresIn) && !has(oldSelf.initProvider.issue)
+                && !has(self.initProvider.expiresIn) && !has(self.initProvider.labels)
+                && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools)
+                && !has(oldSelf.initProvider.expiresAt) && !has(oldSelf.initProvider.expiresIn)
                 && !has(oldSelf.initProvider.labels) && !has(oldSelf.initProvider.name))'
           status:
             description: VirtualKeyStatus defines the observed state of VirtualKey.
@@ -423,6 +414,24 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: issue is immutable. Replace the managed resource to change it.
+          rule: (has(self.spec.forProvider.issue) == has(oldSelf.spec.forProvider.issue)
+            && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue ==
+            oldSelf.spec.forProvider.issue)) || (!has(oldSelf.spec.forProvider.issue)
+            && has(self.spec.forProvider.issue) && self.spec.forProvider.issue ==
+            'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId)
+            && size(oldSelf.status.atProvider.issuedPublicId) > 0)
+        - message: issue is immutable. Replace the managed resource to change it.
+          rule: ((has(self.spec.initProvider) && has(self.spec.initProvider.issue))
+            == (has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))
+            && (!(has(self.spec.initProvider) && has(self.spec.initProvider.issue))
+            || self.spec.initProvider.issue == oldSelf.spec.initProvider.issue)) ||
+            (!(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))
+            && (has(self.spec.initProvider) && has(self.spec.initProvider.issue))
+            && self.spec.initProvider.issue == 'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider)
+            && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId)
+            > 0)
     served: true
     storage: true
     subresources:

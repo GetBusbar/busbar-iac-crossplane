@@ -66,6 +66,8 @@ func lifecycleReplacements(scope string) []replacement {
 		{hookTypes, "changing them replaces the hook", "replace the managed resource to change them", 1},
 	}
 	replacements = append(replacements, immutableResource("VirtualKey", []string{"allowedPools", "expiresAt", "expiresIn", "issue", "labels", "name"}, scope)...)
+	const virtualKey = "type VirtualKey struct {"
+	replacements = append(replacements, replacement{virtualKeyTypes, virtualKey, virtualKeyIssueValidations() + "\n" + virtualKey, 1})
 	return append(replacements, immutableResource("Hook", []string{"kind", "prompt", "user"}, scope)...)
 }
 
@@ -75,6 +77,9 @@ func immutableResource(kind string, fields []string, scope string) []replacement
 	rules := make([]string, 0, len(fields))
 	hasNew, hasOld := make([]string, 0, len(fields)), make([]string, 0, len(fields))
 	for _, field := range fields {
+		if kind == "VirtualKey" && field == "issue" {
+			continue // Root validation can see the migration status. Late initialization still excludes issue.
+		}
 		current, previous := "self."+field, "oldSelf."+field
 		rules = append(rules, validation("has("+current+") == has("+previous+") && (!has("+current+") || "+current+" == "+previous+")", field+" is immutable. Replace the managed resource to change it."))
 		hasNew = append(hasNew, "!has(self.initProvider."+field+")")
@@ -94,6 +99,20 @@ func immutableResource(kind string, fields []string, scope string) []replacement
 		replacements = append(replacements, replacement{file, old, markers + "\n" + old, 1})
 	}
 	return append(replacements, lateInitReplacement(lower, fields))
+}
+
+func virtualKeyIssueValidations() string {
+	const issued = "has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId) > 0"
+	const message = "issue is immutable. Replace the managed resource to change it."
+	forProvider := validation(
+		"(has(self.spec.forProvider.issue) == has(oldSelf.spec.forProvider.issue) && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue == oldSelf.spec.forProvider.issue)) || "+
+			"(!has(oldSelf.spec.forProvider.issue) && has(self.spec.forProvider.issue) && self.spec.forProvider.issue == 'sigv4' && "+issued+")", message)
+	current := "(has(self.spec.initProvider) && has(self.spec.initProvider.issue))"
+	previous := "(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))"
+	initProvider := validation(
+		"("+current+" == "+previous+" && (!"+current+" || self.spec.initProvider.issue == oldSelf.spec.initProvider.issue)) || "+
+			"(!"+previous+" && "+current+" && self.spec.initProvider.issue == 'sigv4' && "+issued+")", message)
+	return forProvider + "\n" + initProvider
 }
 
 func validation(rule, message string) string {

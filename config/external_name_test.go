@@ -51,7 +51,7 @@ func TestProvidersApplyExternalNames(t *testing.T) {
 
 func TestConfigRecordsOnlyTheSingletonIdentity(t *testing.T) {
 	e := ExternalNameConfigs["busbar_config"]
-	for _, input := range []any{nil, "", "other"} {
+	for _, input := range []any{nil, "", testIssueOther} {
 		if _, err := e.GetExternalNameFn(map[string]any{"id": input}); err == nil {
 			t.Fatalf("invalid Config identity %v accepted", input)
 		}

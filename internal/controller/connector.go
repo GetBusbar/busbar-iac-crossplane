@@ -11,6 +11,7 @@ import (
 	"time"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	xpresource "github.com/crossplane/crossplane-runtime/v2/pkg/resource"
@@ -29,7 +30,11 @@ import (
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
-const terraformImport = "import"
+const (
+	terraformImport = "import"
+	terraformApply  = "apply"
+	terraformNoLock = "-lock=false"
+)
 
 func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.SetupFn, cfg *config.Resource, opts ...upjet.Option) managed.ExternalConnector {
 	return managed.ExternalConnectorFn(func(ctx context.Context, mg xpresource.Managed) (managed.ExternalClient, error) {
@@ -51,21 +56,33 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 			return nil, err
 		}
 		return &externalClient{
-			ExternalClient: external,
-			configuration:  cfg,
-			executor:       clients.TerraformExecutor(ts.ClientMetadata[clients.NamespaceOwned]),
-			kube:           kube,
-			filter:         terraformOutputFilter(ts),
+			ExternalClient:            external,
+			configuration:             cfg,
+			executor:                  clients.TerraformExecutor(ts.ClientMetadata[clients.NamespaceOwned]),
+			kube:                      kube,
+			filter:                    terraformOutputFilter(ts),
+			managementPoliciesEnabled: store.flags.Enabled(feature.EnableBetaManagementPolicies),
 		}, nil
 	})
 }
 
 type externalClient struct {
 	managed.ExternalClient
-	configuration *config.Resource
-	executor      kexec.Interface
-	kube          client.Client
-	filter        func(string) string
+	configuration             *config.Resource
+	executor                  kexec.Interface
+	kube                      client.Client
+	filter                    func(string) string
+	managementPoliciesEnabled bool
+}
+
+// Use legacy policies for resources that were paused before the feature was disabled.
+func useEffectiveManagementPolicies(mg xpresource.Managed, enabled bool) func() {
+	original := mg.GetManagementPolicies()
+	if enabled || len(original) != 0 {
+		return func() {}
+	}
+	mg.SetManagementPolicies(xpv1.ManagementPolicies{xpv1.ManagementActionAll})
+	return func() { mg.SetManagementPolicies(original) }
 }
 
 func isReadOrDeleteOnly(mg xpresource.Managed) bool {
@@ -75,6 +92,7 @@ func isReadOrDeleteOnly(mg xpresource.Managed) bool {
 }
 
 func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
+	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
 	tr, ok := mg.(resource.Terraformed)
 	if !ok {
 		return managed.ExternalObservation{}, errors.New("expected terraformed resource")
@@ -123,9 +141,9 @@ func (e *externalClient) observeImport(ctx context.Context, tr resource.Terrafor
 				return managed.ExternalObservation{}, err
 			}
 		}
-		args = []string{terraformImport, terraformNoInput, "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
+		args = []string{terraformImport, terraformNoInput, terraformNoLock, tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
 	} else {
-		args = []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
+		args = []string{terraformApply, "-refresh-only", "-auto-approve", terraformNoInput, terraformNoLock, "-json"}
 	}
 	absent, err := e.runObservation(ctx, dir, args)
 	if err != nil || absent {
@@ -222,6 +240,7 @@ func (e *externalClient) importedObservation(tr resource.Terraformed, state []by
 }
 
 func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
 	if meta.WasDeleted(mg) {
 		return managed.ExternalCreation{}, errors.New("cannot create a deleting resource")
 	}
@@ -257,15 +276,28 @@ func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *
 func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, persistErr error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	// Synchronous Upjet Create sets the external name on mg from the new state
-	// before returning. Delete uses that same workspace to revoke the key.
-	if _, err := e.ExternalClient.Delete(cleanupCtx, mg); err != nil {
+	if err := e.destroyUnpublishedKey(cleanupCtx, mg); err != nil {
 		return fmt.Errorf("persist VirtualKey connection Secret: %w; revocation failed (manual cleanup may be required): %w", persistErr, err)
 	}
 	return fmt.Errorf("persist VirtualKey connection Secret: %w; newly minted key revoked", persistErr)
 }
 
+func (e *externalClient) destroyUnpublishedKey(ctx context.Context, mg xpresource.Managed) (err error) {
+	tr, ok := mg.(resource.Terraformed)
+	if !ok {
+		return errors.New("expected terraformed resource")
+	}
+	restore, err := allowUnpublishedKeyDestroy(tr)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, restore()) }()
+	_, err = e.ExternalClient.Delete(ctx, mg)
+	return err
+}
+
 func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (managed.ExternalUpdate, error) {
+	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
 	if meta.WasDeleted(mg) {
 		return managed.ExternalUpdate{}, errors.New("cannot update a deleting resource")
 	}
@@ -279,6 +311,7 @@ func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (man
 }
 
 func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
+	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
 	policies := mg.GetManagementPolicies()
 	if isReadOrDeleteOnly(mg) && !slices.Contains(policies, xpv1.ManagementActionDelete) {
 		return managed.ExternalDelete{}, errors.New("management policies do not permit deletion")
