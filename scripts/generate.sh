@@ -6,14 +6,17 @@ provider_docs=${2:?missing Terraform provider docs path}
 root=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d "${TMPDIR:-/tmp}/busbar-generation.XXXXXXXX")
 outputs=(apis internal/controller package/crds examples-generated config/provider-metadata.yaml config/schema.json)
-published=()
+absent=()
 
 cleanup() {
     result=$?
     trap - EXIT
     if [ "$result" -ne 0 ]; then
-        for output in "${published[@]-}"; do
+        for output in "${absent[@]-}"; do
             [ -n "$output" ] || continue
+            rm -rf "$root/$output"
+        done
+        for output in "${outputs[@]}"; do
             if [ -e "$stage/previous/$output" ]; then
                 rm -rf "$root/$output"
                 mv "$stage/previous/$output" "$root/$output" || {
@@ -51,7 +54,10 @@ for output in "${outputs[@]}"; do
     mkdir -p "$stage/previous/$(dirname "$output")"
 done
 for output in "${outputs[@]}"; do
-    published+=("$output")
-    mv "$root/$output" "$stage/previous/$output"
+    if [ -e "$root/$output" ]; then
+        mv "$root/$output" "$stage/previous/$output"
+    else
+        absent+=("$output")
+    fi
     mv "$stage/$output" "$root/$output"
 done

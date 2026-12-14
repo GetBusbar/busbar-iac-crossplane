@@ -125,3 +125,50 @@ fn manifest_value<'a>(document: &'a str, field: &str) -> &'a str {
         .unwrap()
         .trim()
 }
+
+#[test]
+fn generated_examples_use_namespace_allowed_by_default_config() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (manifests, _) = run_setup("allowed-examples");
+    let config = manifests
+        .split("---\n")
+        .find(|doc| {
+            doc.lines()
+                .any(|line| line == "kind: ClusterProviderConfig")
+                && manifest_value(doc, "  name:") == "default"
+        })
+        .expect("setup must apply ClusterProviderConfig/default");
+    let (_, allowlist) = config.split_once("  allowedNamespaces:\n").unwrap();
+    let allowed: Vec<_> = allowlist
+        .lines()
+        .map_while(|line| line.strip_prefix("    - "))
+        .collect();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples-generated/namespaced/busbar/v1alpha1");
+    let mut checked = 0;
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("yaml") {
+            continue;
+        }
+        let example = fs::read_to_string(&path).unwrap();
+        assert!(
+            !example
+                .lines()
+                .any(|line| line.starts_with("  providerConfigRef:")),
+            "{} must exercise the default provider config",
+            path.display()
+        );
+        let namespace = manifest_value(&example, "  namespace:");
+        assert!(
+            allowed.contains(&namespace),
+            "{} uses namespace {namespace:?}, outside setup allowlist {allowed:?}",
+            path.display()
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 3,
+        "expected the Config, Hook, and VirtualKey examples"
+    );
+}

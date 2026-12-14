@@ -18,15 +18,17 @@ import (
 	"github.com/crossplane/upjet/v2/pkg/resource"
 	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	kexec "k8s.io/utils/exec"
 
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
 const (
-	stateFilename = "terraform.tfstate"
-	mainFilename  = "main.tf.json"
-	configKind    = "busbar_config"
+	stateFilename    = "terraform.tfstate"
+	mainFilename     = "main.tf.json"
+	configKind       = "busbar_config"
+	terraformNoInput = "-input=false"
 )
 
 // WorkspaceStore generates and initializes synchronous Terraform workspaces.
@@ -63,21 +65,24 @@ func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretC
 	}
 	proxy := setup.ClientMetadata[clients.NamespaceOwned]
 	executor := clients.TerraformExecutor(proxy)
-	filter := func(output string) string {
-		for _, value := range setup.Configuration {
-			if literal, ok := value.(string); ok && literal != "" {
-				output = strings.ReplaceAll(output, literal, "REDACTED")
-				output = strings.ReplaceAll(output, clients.EscapeTerraformTemplate(literal), "REDACTED")
-			}
-		}
-		return output
-	}
 	if !s.disableCLI {
 		if err := initialize(ctx, executor, dir, setup.Requirement.Version); err != nil {
 			return nil, err
 		}
 	}
-	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(filter)), nil
+	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(terraformOutputFilter(setup))), nil
+}
+
+func terraformOutputFilter(setup terraform.Setup) func(string) string {
+	return func(output string) string {
+		for _, value := range setup.Configuration {
+			if literal, ok := value.(string); ok && literal != "" {
+				output = strings.ReplaceAll(output, clients.EscapeTerraformTemplate(literal), "REDACTED")
+				output = strings.ReplaceAll(output, literal, "REDACTED")
+			}
+		}
+		return output
+	}
 }
 
 func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretClient, original resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (string, error) {
@@ -126,7 +131,7 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer, tr reso
 	if state.GetAttributes() != nil {
 		return nil
 	}
-	if externalName != "" && !meta.WasDeleted(tr) {
+	if externalName != "" && !meta.WasDeleted(tr) && !isObserveOnly(tr) {
 		return producer.EnsureTFState(ctx, externalName)
 	}
 	state.TerraformVersion = version
@@ -168,9 +173,51 @@ func readState(path string) (*tfjson.StateV4, error) {
 
 func writeMainTF(dir string, producer *terraform.FileProducer) error {
 	main := producer.BuildMainTF()
+	if isObserveOnly(producer.Resource) {
+		resources := main["resource"].(map[string]any)
+		instances := resources[producer.Resource.GetTerraformResourceType()].(map[string]any)
+		params := instances[producer.Resource.GetName()].(map[string]any)
+		if err := fillRequiredReadParameters(producer.Config.TerraformResource.Schema, params); err != nil {
+			return err
+		}
+	}
 	main["provider"] = terraformLiterals(main["provider"])
 	main["resource"] = terraformLiterals(main["resource"])
 	return writeJSON(filepath.Join(dir, mainFilename), main)
+}
+
+// Both import and refresh-only load the resource configuration. These values
+// satisfy required arguments for reads and never enter a mutating operation.
+func fillRequiredReadParameters(attributes map[string]*schema.Schema, params map[string]any) error { //nolint:gocyclo // select schema-compatible values in one place
+	for name, attr := range attributes {
+		if !attr.Required || params[name] != nil {
+			continue
+		}
+		switch attr.Type {
+		case schema.TypeString:
+			switch name {
+			case "kind":
+				params[name] = "tap"
+			case "document":
+				params[name] = "{}"
+			default:
+				params[name] = "observe-only"
+			}
+		case schema.TypeInt, schema.TypeFloat:
+			params[name] = 0
+		case schema.TypeBool:
+			params[name] = false
+		case schema.TypeList, schema.TypeSet:
+			params[name] = []any{}
+		case schema.TypeMap:
+			params[name] = map[string]any{}
+		case schema.TypeInvalid:
+			return fmt.Errorf("unsupported required terraform argument %q for observation", name)
+		default:
+			return fmt.Errorf("unsupported required terraform argument %q for observation", name)
+		}
+	}
+	return nil
 }
 
 func writeJSON(path string, value any) error {
@@ -237,7 +284,7 @@ func initialize(ctx context.Context, executor kexec.Interface, dir, version stri
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	args := []string{"init", "-input=false"}
+	args := []string{"init", terraformNoInput}
 	if err == nil {
 		args = append(args, "-upgrade")
 	}

@@ -162,7 +162,7 @@ fn go_check_reads_the_shared_go_archive() {
         "a tool archive is downloaded on every job instead of on a cache miss"
     );
     assert!(
-        setup.contains("$CI_PROJECT_DIR/.cache/go/pkg/mod/cache/dl"),
+        setup.contains("$CI_PROJECT_DIR/.cache/go/ci-tools"),
         "the tool archives are not kept inside the go archive"
     );
 }

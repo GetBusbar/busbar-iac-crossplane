@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,9 @@ import (
 	upjet "github.com/crossplane/upjet/v2/pkg/controller"
 	"github.com/crossplane/upjet/v2/pkg/resource"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kexec "k8s.io/utils/exec"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -24,8 +28,13 @@ import (
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
+const terraformImport = "import"
+
 func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.SetupFn, cfg *config.Resource, opts ...upjet.Option) managed.ExternalConnector {
 	return managed.ExternalConnectorFn(func(ctx context.Context, mg xpresource.Managed) (managed.ExternalClient, error) {
+		if kube == nil {
+			return nil, errors.New("connector requires a Kubernetes client")
+		}
 		if tr, ok := mg.(resource.Terraformed); ok && meta.WasDeleted(mg) && tr.GetTerraformResourceType() == configKind {
 			return &managed.NopClient{}, nil
 		}
@@ -44,6 +53,8 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 			ExternalClient: external,
 			configuration:  cfg,
 			executor:       clients.TerraformExecutor(ts.ClientMetadata[clients.NamespaceOwned]),
+			kube:           kube,
+			filter:         terraformOutputFilter(ts),
 		}, nil
 	})
 }
@@ -52,6 +63,21 @@ type externalClient struct {
 	managed.ExternalClient
 	configuration *config.Resource
 	executor      kexec.Interface
+	kube          client.Client
+	filter        func(string) string
+}
+
+func isObserveOnly(mg xpresource.Managed) bool {
+	policies := mg.GetManagementPolicies()
+	return slices.Contains(policies, xpv1.ManagementActionObserve) &&
+		!slices.ContainsFunc(policies, func(action xpv1.ManagementAction) bool {
+			switch action {
+			case xpv1.ManagementActionAll, xpv1.ManagementActionCreate, xpv1.ManagementActionUpdate, xpv1.ManagementActionDelete:
+				return true
+			default:
+				return false
+			}
+		})
 }
 
 func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
@@ -97,15 +123,15 @@ func (e *externalClient) observeImport(ctx context.Context, tr resource.Terrafor
 	}
 	var args []string
 	if state.GetAttributes() == nil {
-		args = []string{"import", "-input=false", "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
+		args = []string{terraformImport, terraformNoInput, "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
 	} else {
-		args = []string{"apply", "-refresh-only", "-auto-approve", "-input=false", "-lock=false", "-json"}
+		args = []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
 	}
 	absent, err := e.runObservation(ctx, dir, args)
 	if err != nil || absent {
 		return managed.ExternalObservation{}, err
 	}
-	return e.observeState(tr, path, args[0] == "import")
+	return e.observeState(tr, path, args[0] == terraformImport)
 }
 
 func (e *externalClient) observeState(tr resource.Terraformed, path string, imported bool) (managed.ExternalObservation, error) {
@@ -125,15 +151,55 @@ func (e *externalClient) observeState(tr resource.Terraformed, path string, impo
 	return e.importedObservation(tr, state.GetAttributes())
 }
 
-func (e *externalClient) runObservation(ctx context.Context, dir string, args []string) (bool, error) {
+func (e *externalClient) runObservation(ctx context.Context, dir string, args []string) (bool, error) { //nolint:gocyclo // keep operation and subprocess result handling together
 	output, err := runTerraform(ctx, e.executor, dir, args...)
 	if err == nil {
 		return false, nil
 	}
-	if args[0] == "import" && strings.Contains(string(output), "Cannot import non-existent remote object") {
+	operation := "refresh"
+	if args[0] == terraformImport {
+		operation = terraformImport
+	}
+	if cause := ctx.Err(); cause != nil {
+		return false, fmt.Errorf("terraform %s failed: %w", operation, cause)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, fmt.Errorf("terraform %s failed: %w", operation, context.DeadlineExceeded)
+	}
+	if errors.Is(err, context.Canceled) {
+		return false, fmt.Errorf("terraform %s failed: %w", operation, context.Canceled)
+	}
+	diagnostic := string(output)
+	if e.filter != nil {
+		diagnostic = e.filter(diagnostic)
+	}
+	if operation == terraformImport && strings.Contains(diagnostic, "Cannot import non-existent remote object") {
 		return true, nil
 	}
-	return false, errors.New("terraform could not observe the recorded external resource")
+	// Terraform can print resource data and gateway response bodies. Classify
+	// known diagnostics without returning arbitrary subprocess text.
+	category := observationFailureCategory(diagnostic)
+	var exitErr kexec.ExitError
+	if errors.As(err, &exitErr) && exitErr.Exited() {
+		return false, fmt.Errorf("terraform %s failed (exit status %d): %s", operation, exitErr.ExitStatus(), category)
+	}
+	return false, fmt.Errorf("terraform %s failed: %s", operation, category)
+}
+
+func observationFailureCategory(diagnostic string) string {
+	diagnostic = strings.ToLower(diagnostic)
+	switch {
+	case strings.Contains(diagnostic, "timeout"), strings.Contains(diagnostic, "deadline exceeded"):
+		return "timeout"
+	case strings.Contains(diagnostic, "unauthorized"), strings.Contains(diagnostic, "forbidden"):
+		return "authorization error"
+	case strings.Contains(diagnostic, "connection refused"):
+		return "connection refused"
+	case strings.Contains(diagnostic, "gateway"), strings.Contains(diagnostic, "busbar rejected"):
+		return "gateway error"
+	default:
+		return "subprocess error"
+	}
 }
 
 func (e *externalClient) importedObservation(tr resource.Terraformed, state []byte) (managed.ExternalObservation, error) {
@@ -156,7 +222,10 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 	if meta.WasDeleted(mg) {
 		return managed.ExternalCreation{}, errors.New("cannot create a deleting resource")
 	}
-	if err := requireConnectionSecret(mg); err != nil {
+	if isObserveOnly(mg) {
+		return managed.ExternalCreation{}, errors.New("cannot create an observe-only resource")
+	}
+	if err := e.reserveConnectionSecret(ctx, mg); err != nil {
 		return managed.ExternalCreation{}, err
 	}
 	return e.ExternalClient.Create(ctx, mg)
@@ -166,10 +235,67 @@ func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (man
 	if meta.WasDeleted(mg) {
 		return managed.ExternalUpdate{}, errors.New("cannot update a deleting resource")
 	}
+	if isObserveOnly(mg) {
+		return managed.ExternalUpdate{}, errors.New("cannot update an observe-only resource")
+	}
 	if err := requireConnectionSecret(mg); err != nil {
 		return managed.ExternalUpdate{}, err
 	}
 	return e.ExternalClient.Update(ctx, mg)
+}
+
+func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
+	if isObserveOnly(mg) {
+		return managed.ExternalDelete{}, errors.New("cannot delete an observe-only resource")
+	}
+	return e.ExternalClient.Delete(ctx, mg)
+}
+
+func (e *externalClient) reserveConnectionSecret(ctx context.Context, mg xpresource.Managed) error { //nolint:gocyclo // keep reservation and ownership checks in order
+	if err := requireConnectionSecret(mg); err != nil {
+		return err
+	}
+	var desired *corev1.Secret
+	switch key := mg.(type) {
+	case *clusterv1alpha1.VirtualKey:
+		desired = xpresource.ConnectionSecretFor(key, clusterv1alpha1.VirtualKey_GroupVersionKind)
+	case *namespacedv1alpha1.VirtualKey:
+		desired = xpresource.LocalConnectionSecretFor(key, namespacedv1alpha1.VirtualKey_GroupVersionKind)
+	default:
+		return nil
+	}
+	if e.kube == nil || mg.GetUID() == "" {
+		return errors.New("connection secret reservation requires a Kubernetes client and resource UID")
+	}
+	current := &corev1.Secret{}
+	err := e.kube.Get(ctx, client.ObjectKeyFromObject(desired), current)
+	if apierrors.IsNotFound(err) {
+		if err := e.kube.Create(ctx, desired); err != nil {
+			return fmt.Errorf("reserve connection secret destination: %w", err)
+		}
+		current = desired
+	} else if err != nil {
+		return fmt.Errorf("read connection secret destination: %w", err)
+	}
+	if !metav1.IsControlledBy(current, mg) {
+		return errors.New("connection secret destination already exists and is not controlled by this VirtualKey")
+	}
+	if current.Immutable != nil && *current.Immutable {
+		return errors.New("connection secret destination is immutable")
+	}
+	// Crossplane publishes with a merge patch. Verify that the caller can
+	// patch the reserved version without changing its data or metadata.
+	probe := current.DeepCopy()
+	probe.Type = desired.Type
+	if probe.Annotations == nil {
+		probe.Annotations = make(map[string]string)
+	}
+	probe.Annotations["busbar.crossplane.io/connection-write-check"] = string(mg.GetUID())
+	patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
+	if err := e.kube.Patch(ctx, probe, patch, client.DryRunAll); err != nil {
+		return fmt.Errorf("check connection secret destination write access: %w", err)
+	}
+	return nil
 }
 
 func requireConnectionSecret(mg xpresource.Managed) error {

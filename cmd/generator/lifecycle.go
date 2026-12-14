@@ -7,6 +7,18 @@ import (
 	"strings"
 )
 
+func setExampleNamespace(path string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // path is under the generated examples directory
+	if err != nil {
+		return err
+	}
+	from := []byte("\n  namespace: crossplane-system\n")
+	if bytes.Count(data, from) != 1 {
+		return fmt.Errorf("expected one generated namespace in %s", path)
+	}
+	return os.WriteFile(path, bytes.Replace(data, from, []byte("\n  namespace: default\n"), 1), 0o600) //nolint:gosec // path is under the generated examples directory
+}
+
 const (
 	scopeCluster    = "cluster"
 	scopeNamespaced = "namespaced"

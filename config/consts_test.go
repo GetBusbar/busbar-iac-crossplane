@@ -4,6 +4,8 @@ package config
 const (
 	testScopeCluster    = "cluster"
 	testScopeNamespaced = "namespaced"
+	testClusterGroup    = "busbar.busbar.crossplane.io"
+	testNamespacedGroup = "busbar.busbar.m.crossplane.io"
 	testConfig          = "config"
 	testFieldName       = "name"
 	testHook            = "hook"

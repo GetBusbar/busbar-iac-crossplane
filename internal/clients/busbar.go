@@ -208,7 +208,7 @@ func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Re
 		return nil, errors.Join(err, clearStaleLegacyUsage(ctx, crClient, reader, mg))
 	}
 	uid := pc.GetUID()
-	t := resource.NewLegacyProviderConfigUsageTracker(crClient, &clusterv1beta1.ProviderConfigUsage{})
+	t := resource.NewLegacyProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient}, &clusterv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, errors.Wrap(err, errTrackUsage)
 	}
@@ -261,7 +261,7 @@ func resolveModern(ctx context.Context, crClient client.Client, reader client.Re
 		return nil, false, errors.Join(err, clearStaleUsage(ctx, crClient, reader, mg))
 	}
 	uid := pc.GetUID()
-	t := resource.NewProviderConfigUsageTracker(crClient, &namespacedv1beta1.ProviderConfigUsage{})
+	t := resource.NewProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient}, &namespacedv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, false, errors.Wrap(err, errTrackUsage)
 	}
