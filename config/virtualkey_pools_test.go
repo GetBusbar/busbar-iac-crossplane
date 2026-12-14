@@ -13,8 +13,44 @@ type virtualKeyPools interface {
 	GetParameters() (map[string]any, error)
 	GetInitParameters() (map[string]any, error)
 	GetObservation() (map[string]any, error)
+	SetParameters(map[string]any) error
+	SetObservation(map[string]any) error
 	GetMergedParameters(bool) (map[string]any, error)
 	LateInitialize([]byte) (bool, error)
+}
+
+func TestVirtualKeySettersReplacePoolLists(t *testing.T) {
+	for scope, factory := range virtualKeyPoolFactories {
+		key := factory()
+		for _, setter := range []struct {
+			name string
+			set  func(map[string]any) error
+			get  func() (map[string]any, error)
+		}{
+			{"parameters", key.SetParameters, key.GetParameters},
+			{"observation", key.SetObservation, key.GetObservation},
+		} {
+			t.Run(scope+"/"+setter.name, func(t *testing.T) {
+				for _, tc := range []struct {
+					values map[string]any
+					want   string
+				}{
+					{map[string]any{"allowed_pools": []string{"restricted"}}, `["restricted"]`},
+					{map[string]any{}, ""},
+					{map[string]any{"allowed_pools": []string{}}, `[]`},
+				} {
+					if err := setter.set(tc.values); err != nil {
+						t.Fatal(err)
+					}
+					got, err := setter.get()
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertPoolValue(t, got, "allowed_pools", tc.want)
+				}
+			})
+		}
+	}
 }
 
 var virtualKeyPoolFactories = map[string]func() virtualKeyPools{

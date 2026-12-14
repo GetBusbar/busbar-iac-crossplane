@@ -10,7 +10,16 @@ import (
 // A ProviderConfigSpec defines the desired state of a ProviderConfig.
 type ProviderConfigSpec struct {
 	// Credentials required to authenticate to this provider.
-	Credentials ProviderCredentials `json:"credentials"`
+	Credentials NamespacedProviderCredentials `json:"credentials"`
+}
+
+// NamespacedProviderCredentials are sourced from a Secret in the resource namespace.
+type NamespacedProviderCredentials struct {
+	// Source of the provider credentials.
+	// +kubebuilder:validation:Enum=Secret
+	Source xpv1.CredentialsSource `json:"source"`
+
+	xpv1.CommonCredentialSelectors `json:",inline"`
 }
 
 // ProviderCredentials required to authenticate.
@@ -87,6 +96,16 @@ type ClusterProviderConfigSpec struct {
 	// (deny by default). Include "*" to permit all namespaces explicitly.
 	// +optional
 	AllowedNamespaces []string `json:"allowedNamespaces,omitempty"`
+
+	// DeletionGrants allow deletion of specific existing external identities.
+	// +optional
+	DeletionGrants []DeletionGrant `json:"deletionGrants,omitempty"`
+}
+
+// DeletionGrant identifies a managed resource UID and its approved external identity.
+type DeletionGrant struct {
+	ResourceUID  string `json:"resourceUID"`
+	ExternalName string `json:"externalName"`
 }
 
 // A ClusterProviderConfig configures the busbar provider.

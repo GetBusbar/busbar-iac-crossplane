@@ -152,7 +152,12 @@ func (tr *VirtualKey) LateInitialize(attrs []byte) (bool, error) {
 	if err := json.TFParser.Unmarshal(attrs, params); err != nil {
 		return false, errors.Wrap(err, "failed to unmarshal Terraform state parameters for late-initialization")
 	}
-	opts := []resource.GenericLateInitializerOption{resource.WithZeroValueJSONOmitEmptyFilter(resource.CNameWildcard)}
+	opts := []resource.GenericLateInitializerOption{
+		resource.WithZeroValueJSONOmitEmptyFilter(resource.CNameWildcard),
+		resource.WithNameFilter("AllowedPools"),
+		resource.WithNameFilter("IssueAwsCredential"),
+		resource.WithNameFilter("Name"),
+	}
 
 	li := resource.NewGenericLateInitializer(opts...)
 	return li.LateInitialize(&tr.Spec.ForProvider, params)

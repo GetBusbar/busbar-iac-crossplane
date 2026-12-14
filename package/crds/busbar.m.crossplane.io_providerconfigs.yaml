@@ -98,11 +98,7 @@ spec:
                   source:
                     description: Source of the provider credentials.
                     enum:
-                    - None
                     - Secret
-                    - InjectedIdentity
-                    - Environment
-                    - Filesystem
                     type: string
                 required:
                 - source

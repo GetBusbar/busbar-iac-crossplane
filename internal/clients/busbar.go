@@ -11,15 +11,23 @@ import (
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/errors"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	"github.com/crossplane/upjet/v2/pkg/terraform"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	clusterv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/v1beta1"
 	namespacedv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
 )
+
+// EscapeTerraformTemplate encodes a literal string for Terraform JSON.
+func EscapeTerraformTemplate(s string) string {
+	return strings.NewReplacer("${", "$${", "%{", "%%{").Replace(s)
+}
+
+// NamespaceOwned indicates that the subprocess must use tenant egress policy.
+const NamespaceOwned = "namespace-owned"
 
 const (
 	// error messages
@@ -32,23 +40,34 @@ const (
 	errNamespaceNotAllowed   = "namespace is not permitted to use ClusterProviderConfig"
 	errNamespacedEndpoint    = "endpoint of a namespaced ProviderConfig is not permitted"
 
-	// envAllowedEndpointHosts optionally restricts namespaced ProviderConfig
+	// AllowedEndpointHostsEnv optionally restricts namespaced ProviderConfig
 	// endpoints to a comma-separated list of exact hostnames or ".domain" suffixes.
-	envAllowedEndpointHosts = "BUSBAR_ALLOWED_ENDPOINT_HOSTS"
+	AllowedEndpointHostsEnv = "BUSBAR_ALLOWED_ENDPOINT_HOSTS"
+	envAllowedEndpointHosts = AllowedEndpointHostsEnv
 )
 
 var restrictedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
 }
 
 // keyEndpoint is the credentials key that names the Busbar API endpoint.
 const keyEndpoint = "endpoint"
 
 // TerraformSetupBuilder returns a function that builds Terraform provider setup configuration.
-func TerraformSetupBuilder(version, providerSource, providerVersion string) terraform.SetupFn {
+func TerraformSetupBuilder(version, providerSource, providerVersion string, reader client.Reader, proxy string) terraform.SetupFn {
 	return func(ctx context.Context, crClient client.Client, mg resource.Managed) (terraform.Setup, error) {
 		ps := terraform.Setup{
 			Version: version,
@@ -58,40 +77,41 @@ func TerraformSetupBuilder(version, providerSource, providerVersion string) terr
 			},
 		}
 
-		pcSpec, namespaceOwned, err := resolveProviderConfig(ctx, crClient, mg)
+		pcSpec, namespaceOwned, err := resolveProviderConfig(ctx, crClient, reader, mg)
 		if err != nil {
 			return terraform.Setup{}, errors.Wrap(err, "cannot resolve provider config")
 		}
 
-		// The Terraform provider fills an unset endpoint or token from the
-		// provider pod's BUSBAR_ENDPOINT and BUSBAR_ADMIN_TOKEN. Only a
-		// cluster-owned config may use that process-wide state, or the pod's
-		// environment and filesystem as a credential source.
-		if namespaceOwned && pcSpec.Credentials.Source != xpv1.CredentialsSourceSecret {
-			return ps, errors.Errorf("credential source %s requires a cluster-scoped provider configuration", pcSpec.Credentials.Source)
-		}
-
-		if pcSpec.Credentials.Source == xpv1.CredentialsSourceNone {
-			ps.Configuration = terraform.ProviderConfiguration{}
-			return ps, nil
-		}
-
-		data, err := resource.CommonCredentialExtractor(ctx, pcSpec.Credentials.Source, crClient, pcSpec.Credentials.CommonCredentialSelectors)
-		if err != nil {
-			return ps, errors.Wrap(err, errExtractCredentials)
-		}
-		configuration, err := parseCredentials(data)
+		configuration, err := providerCredentials(ctx, crClient, pcSpec, namespaceOwned)
 		if err != nil {
 			return ps, err
 		}
 		if namespaceOwned {
+			if proxy == "" {
+				return ps, errors.New("namespaced Terraform egress proxy is required")
+			}
 			if err := validateNamespacedConfiguration(configuration); err != nil {
 				return ps, err
 			}
+			ps.ClientMetadata = map[string]string{NamespaceOwned: proxy}
 		}
 		ps.Configuration = configuration
 		return ps, nil
 	}
+}
+
+func providerCredentials(ctx context.Context, crClient client.Client, credentials *namespacedv1beta1.ProviderCredentials, namespaceOwned bool) (terraform.ProviderConfiguration, error) {
+	if namespaceOwned && credentials.Source != xpv1.CredentialsSourceSecret {
+		return nil, errors.Errorf("credential source %s requires a cluster-scoped provider configuration", credentials.Source)
+	}
+	if credentials.Source == xpv1.CredentialsSourceNone {
+		return terraform.ProviderConfiguration{}, nil
+	}
+	data, err := extractCredentials(ctx, crClient, credentials.Source, credentials.CommonCredentialSelectors)
+	if err != nil {
+		return nil, errors.Wrap(err, errExtractCredentials)
+	}
+	return parseCredentials(data)
 }
 
 // parseCredentials preserves the Terraform schema's value types. Legacy
@@ -155,91 +175,191 @@ func parseInsecure(raw json.RawMessage) (any, error) {
 	}
 }
 
-func toSharedPCSpec(pc *clusterv1beta1.ProviderConfig) *namespacedv1beta1.ProviderConfigSpec {
+func toSharedPCSpec(pc *clusterv1beta1.ProviderConfig) *namespacedv1beta1.ProviderCredentials {
 	if pc == nil {
 		return nil
 	}
-	return &namespacedv1beta1.ProviderConfigSpec{
-		Credentials: namespacedv1beta1.ProviderCredentials(*pc.Spec.Credentials.DeepCopy()),
-	}
+	credentials := namespacedv1beta1.ProviderCredentials(*pc.Spec.Credentials.DeepCopy())
+	return &credentials
 }
 
 // resolveProviderConfig also reports whether the configuration is a namespaced
 // ProviderConfig, which namespace users control.
-func resolveProviderConfig(ctx context.Context, crClient client.Client, mg resource.Managed) (*namespacedv1beta1.ProviderConfigSpec, bool, error) {
+func resolveProviderConfig(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.Managed) (*namespacedv1beta1.ProviderCredentials, bool, error) {
 	switch managed := mg.(type) {
 	case resource.LegacyManaged: //nolint:staticcheck // still handling cluster-scoped behavior
-		spec, err := resolveLegacy(ctx, crClient, managed)
+		spec, err := resolveLegacy(ctx, crClient, reader, managed)
 		return spec, false, err
 	case resource.ModernManaged:
-		return resolveModern(ctx, crClient, managed)
+		return resolveModern(ctx, crClient, reader, managed)
 	default:
 		return nil, false, errors.New("resource is not a managed resource")
 	}
 }
 
-func resolveLegacy(ctx context.Context, crClient client.Client, mg resource.LegacyManaged) (*namespacedv1beta1.ProviderConfigSpec, error) { //nolint:staticcheck // still handling cluster-scoped behavior
+func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.LegacyManaged) (*namespacedv1beta1.ProviderCredentials, error) { //nolint:staticcheck // still handling cluster-scoped behavior
 	configRef := mg.GetProviderConfigReference()
 	if configRef == nil {
 		return nil, errors.New(errNoProviderConfig)
 	}
 	pc := &clusterv1beta1.ProviderConfig{}
-	if err := crClient.Get(ctx, types.NamespacedName{Name: configRef.Name}, pc); err != nil {
-		return nil, errors.Wrap(err, errGetProviderConfig)
+	key := client.ObjectKey{Name: configRef.Name}
+	if err := currentLegacyConfig(ctx, reader, key, pc, mg); err != nil {
+		return nil, errors.Join(err, clearStaleLegacyUsage(ctx, crClient, reader, mg))
 	}
-
+	uid := pc.GetUID()
 	t := resource.NewLegacyProviderConfigUsageTracker(crClient, &clusterv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, errors.Wrap(err, errTrackUsage)
 	}
-
+	if err := currentLegacyConfig(ctx, reader, key, pc, mg); err != nil {
+		return nil, err
+	}
+	if uid != pc.GetUID() {
+		return nil, errors.New("referenced ProviderConfig was replaced while recording usage")
+	}
 	return toSharedPCSpec(pc), nil
 }
 
-func resolveModern(ctx context.Context, crClient client.Client, mg resource.ModernManaged) (*namespacedv1beta1.ProviderConfigSpec, bool, error) {
+func currentLegacyConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc *clusterv1beta1.ProviderConfig, mg resource.LegacyManaged) error { //nolint:staticcheck // still handling cluster-scoped behavior
+	if err := reader.Get(ctx, key, pc); err != nil {
+		return errors.Wrap(err, errGetProviderConfig)
+	}
+	if meta.WasDeleted(pc) && !deletingExternalResource(mg) {
+		return errors.New("referenced ProviderConfig is terminating")
+	}
+	return nil
+}
+
+func clearStaleLegacyUsage(ctx context.Context, c client.Client, reader client.Reader, mg resource.LegacyManaged) error { //nolint:staticcheck // still handling cluster-scoped behavior
+	if mg.GetUID() == "" {
+		return nil
+	}
+	usage := &clusterv1beta1.ProviderConfigUsage{}
+	key := client.ObjectKey{Name: string(mg.GetUID())}
+	if err := reader.Get(ctx, key, usage); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(usage, mg) || usage.GetProviderConfigReference() == *mg.GetProviderConfigReference() {
+		return nil
+	}
+	uid, version := usage.GetUID(), usage.GetResourceVersion()
+	return client.IgnoreNotFound(c.Delete(ctx, usage, client.Preconditions{UID: &uid, ResourceVersion: &version}))
+}
+
+func resolveModern(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.ModernManaged) (*namespacedv1beta1.ProviderCredentials, bool, error) {
 	configRef := mg.GetProviderConfigReference()
 	if configRef == nil {
 		return nil, false, errors.New(errNoProviderConfig)
 	}
 
-	pcRuntimeObj, err := crClient.Scheme().New(namespacedv1beta1.SchemeGroupVersion.WithKind(configRef.Kind))
+	pc, key, err := modernConfigObject(configRef, mg.GetNamespace())
 	if err != nil {
-		return nil, false, errors.Wrap(err, "unknown GVK for ProviderConfig")
+		return nil, false, err
 	}
-	pcObj, ok := pcRuntimeObj.(client.Object)
-	if !ok {
-		// This indicates a programming error, types are not properly generated
-		return nil, false, errors.Errorf("%T is not a client.Object", pcRuntimeObj)
+	if err := currentConfig(ctx, reader, key, pc, mg); err != nil {
+		return nil, false, errors.Join(err, clearStaleUsage(ctx, crClient, reader, mg))
 	}
-
-	// Namespace will be ignored if the PC is a cluster-scoped type
-	if err := crClient.Get(ctx, types.NamespacedName{Name: configRef.Name, Namespace: mg.GetNamespace()}, pcObj); err != nil {
-		return nil, false, errors.Wrap(err, errGetProviderConfig)
-	}
-
-	var pcSpec namespacedv1beta1.ProviderConfigSpec
-	namespaceOwned := false
-	pcu := &namespacedv1beta1.ProviderConfigUsage{}
-	switch pc := pcObj.(type) {
-	case *namespacedv1beta1.ProviderConfig:
-		pcSpec = pc.Spec
-		if pcSpec.Credentials.SecretRef != nil {
-			pcSpec.Credentials.SecretRef.Namespace = mg.GetNamespace()
-		}
-		namespaceOwned = true
-	case *namespacedv1beta1.ClusterProviderConfig:
-		if !namespaceAllowed(pc.Spec.AllowedNamespaces, mg.GetNamespace()) {
-			return nil, false, errors.Errorf("%s %q", errNamespaceNotAllowed, pc.GetName())
-		}
-		pcSpec = namespacedv1beta1.ProviderConfigSpec{Credentials: pc.Spec.Credentials}
-	default:
-		return nil, false, errors.New("unknown provider config type")
-	}
-	t := resource.NewProviderConfigUsageTracker(crClient, pcu)
+	uid := pc.GetUID()
+	t := resource.NewProviderConfigUsageTracker(crClient, &namespacedv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, false, errors.Wrap(err, errTrackUsage)
 	}
-	return &pcSpec, namespaceOwned, nil
+	if err := currentConfig(ctx, reader, key, pc, mg); err != nil {
+		return nil, false, err
+	}
+	if uid != pc.GetUID() {
+		return nil, false, errors.New("referenced ProviderConfig was replaced while recording usage")
+	}
+	return modernCredentials(pc, mg.GetNamespace())
+}
+
+func modernConfigObject(ref *xpv1.ProviderConfigReference, namespace string) (client.Object, client.ObjectKey, error) {
+	key := client.ObjectKey{Name: ref.Name}
+	switch ref.Kind {
+	case "ProviderConfig":
+		key.Namespace = namespace
+		return &namespacedv1beta1.ProviderConfig{}, key, nil
+	case "ClusterProviderConfig":
+		return &namespacedv1beta1.ClusterProviderConfig{}, key, nil
+	case "ProviderConfigUsage":
+		return nil, key, errors.New("unknown provider config type")
+	default:
+		return nil, key, errors.New("unknown GVK for ProviderConfig")
+	}
+}
+
+func currentConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc client.Object, mg resource.ModernManaged) error {
+	if err := reader.Get(ctx, key, pc); err != nil {
+		return errors.Wrap(err, errGetProviderConfig)
+	}
+	if shared, ok := pc.(*namespacedv1beta1.ClusterProviderConfig); ok {
+		if !namespaceAllowed(shared.Spec.AllowedNamespaces, mg.GetNamespace()) && !deletionGranted(shared.Spec.DeletionGrants, mg) {
+			return errors.Errorf("%s %q", errNamespaceNotAllowed, pc.GetName())
+		}
+	}
+	if meta.WasDeleted(pc) && !deletingExternalResource(mg) {
+		return errors.New("referenced ProviderConfig is terminating")
+	}
+	return nil
+}
+
+func modernCredentials(pc client.Object, namespace string) (*namespacedv1beta1.ProviderCredentials, bool, error) {
+	switch pc := pc.(type) {
+	case *namespacedv1beta1.ProviderConfig:
+		credentials := namespacedv1beta1.ProviderCredentials(*pc.Spec.Credentials.DeepCopy())
+		if credentials.SecretRef != nil {
+			credentials.SecretRef.Namespace = namespace
+		}
+		return &credentials, true, nil
+	case *namespacedv1beta1.ClusterProviderConfig:
+		return pc.Spec.Credentials.DeepCopy(), false, nil
+	default:
+		return nil, false, errors.New("unknown provider config type")
+	}
+}
+
+func clearStaleUsage(ctx context.Context, c client.Client, reader client.Reader, mg resource.ModernManaged) error {
+	if mg.GetUID() == "" {
+		return nil
+	}
+	usage := &namespacedv1beta1.ProviderConfigUsage{}
+	key := client.ObjectKey{Namespace: mg.GetNamespace(), Name: string(mg.GetUID())}
+	if err := reader.Get(ctx, key, usage); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(usage, mg) || usage.GetProviderConfigReference() == *mg.GetProviderConfigReference() {
+		return nil
+	}
+	uid, version := usage.GetUID(), usage.GetResourceVersion()
+	return client.IgnoreNotFound(c.Delete(ctx, usage, client.Preconditions{UID: &uid, ResourceVersion: &version}))
+}
+
+func deletingExternalResource(mg resource.Managed) bool {
+	if !meta.WasDeleted(mg) || meta.GetExternalName(mg) == "" {
+		return false
+	}
+	if legacy, ok := mg.(resource.Orphanable); ok && legacy.GetDeletionPolicy() == xpv1.DeletionOrphan {
+		return false
+	}
+	for _, action := range mg.GetManagementPolicies() {
+		if action == xpv1.ManagementActionDelete || action == xpv1.ManagementActionAll {
+			return true
+		}
+	}
+	return len(mg.GetManagementPolicies()) == 0
+}
+
+func deletionGranted(grants []namespacedv1beta1.DeletionGrant, mg resource.ModernManaged) bool {
+	if !deletingExternalResource(mg) || mg.GetUID() == "" {
+		return false
+	}
+	for _, grant := range grants {
+		if grant.ResourceUID == string(mg.GetUID()) && grant.ExternalName == meta.GetExternalName(mg) {
+			return true
+		}
+	}
+	return false
 }
 
 func namespaceAllowed(allowed []string, namespace string) bool {
@@ -267,6 +387,10 @@ func validateNamespacedEndpoint(raw, allowlist string) error {
 	if err != nil {
 		return err
 	}
+	return validateNamespacedHost(host, allowlist)
+}
+
+func validateNamespacedHost(host, allowlist string) error {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		if isForbiddenIP(addr) {
 			return errors.New(errNamespacedEndpoint)

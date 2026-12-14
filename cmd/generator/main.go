@@ -26,6 +26,9 @@ func main() {
 	if err := fixGeneratedResources(absRootDir); err != nil {
 		panic(err)
 	}
+	if err := fixGeneratedWiring(absRootDir); err != nil {
+		panic(err)
+	}
 }
 
 // replacement is one exact rewrite of generated source, expected count times.
@@ -38,7 +41,7 @@ type replacement struct {
 // semantics across the upstream generator's Kubernetes and Terraform conversions.
 // Keep this after pipeline.Run and before controller-gen so generated APIs agree.
 func fixGeneratedResources(root string) error {
-	for _, scope := range []string{"cluster", "namespaced"} {
+	for _, scope := range []string{scopeCluster, scopeNamespaced} {
 		dir := filepath.Join(root, "apis", scope, "busbar", "v1alpha1")
 		if err := fixGeneratedScope(dir, generatedResourceReplacements(scope)); err != nil {
 			return err
@@ -92,8 +95,7 @@ func generatedResourceReplacements(scope string) []replacement {
 		selector = "v1.LocalSecretKeySelector"
 	}
 	oldRule := "|| has(self.forProvider.documentSecretRef)"
-	// 3 config rewrites, 2 presence markers, 2 virtualkey setter resets, and two listReplacements sets of 4.
-	replacements := make([]replacement, 0, 15)
+	replacements := make([]replacement, 0, 27)
 	replacements = append(replacements,
 		replacement{"zz_config_types.go", "DocumentSecretRef " + selector + " `json:\"documentSecretRef\" tf:\"-\"`", "DocumentSecretRef *" + selector + " `json:\"documentSecretRef,omitempty\" tf:\"-\"`", 2},
 		replacement{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},
@@ -113,7 +115,24 @@ func generatedResourceReplacements(scope string) []replacement {
 	}
 	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "An explicit empty list denies every pool; omission permits all pools.", "")...)
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
+	replacements = append(replacements, lifecycleReplacements(scope)...)
 	return replacements
+}
+
+func fixGeneratedWiring(root string) error {
+	for _, scope := range []string{scopeCluster, scopeNamespaced} {
+		for _, kind := range []string{"config", "hook", "virtualkey"} {
+			dir := filepath.Join(root, "internal", "controller", scope, "busbar", kind)
+			if err := fixGeneratedScope(dir, controllerReplacements()); err != nil {
+				return err
+			}
+		}
+		example := filepath.Join(root, "examples-generated", scope, "busbar", "v1alpha1", "virtualkey.yaml")
+		if err := addExampleConnectionSecret(example, scope); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // presenceMarker returns the generated parameter conversion for one spec

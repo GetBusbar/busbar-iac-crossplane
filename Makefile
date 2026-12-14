@@ -108,7 +108,7 @@ build.init: $(UP) $(CROSSPLANE_CLI) check-terraform-version
 # Setup Terraform for fetching provider schema
 TERRAFORM := $(TOOLS_HOST_DIR)/terraform-$(TERRAFORM_VERSION)
 TERRAFORM_WORKDIR := $(abspath $(WORK_DIR)/terraform)
-TERRAFORM_PROVIDER_SCHEMA := config/schema.json
+export TERRAFORM_PROVIDER_SCHEMA := $(TERRAFORM_WORKDIR)/provider-schema.json
 export TERRAFORM_PROVIDER_WORKDIR := $(abspath $(WORK_DIR)/$(TERRAFORM_PROVIDER_SOURCE))
 TERRAFORM_PROVIDER_LOCAL_BINARY := $(abspath $(WORK_DIR)/terraform-provider-bin/$(TERRAFORM_NATIVE_PROVIDER_BINARY))
 TERRAFORM_PROVIDER_DEV_CONFIG := $(TERRAFORM_WORKDIR)/dev.tfrc

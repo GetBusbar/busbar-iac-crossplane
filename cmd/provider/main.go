@@ -59,7 +59,11 @@ func main() {
 // run starts the provider with the given command-line arguments and blocks
 // until ctx is done. The API server configuration and the metrics registry are
 // parameters so that the start-up path can be exercised without a cluster.
-func run(ctx context.Context, args []string, getConfig func() (*rest.Config, error), registry prometheus.Registerer) error { //nolint:gocyclo // linear start-up sequence
+func run(ctx context.Context, args []string, getConfig func() (*rest.Config, error), registry prometheus.Registerer) error {
+	return runWithGate(ctx, args, getConfig, registry, new(gate.Gate[schema.GroupVersionKind]))
+}
+
+func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Config, error), registry prometheus.Registerer, crdGate xpcontroller.Gate) error { //nolint:gocyclo // linear start-up sequence
 	var (
 		app                     = kingpin.New(filepath.Base(os.Args[0]), "Terraform based Crossplane provider for busbar").DefaultEnvars()
 		debug                   = app.Flag("debug", "Run with debug logging.").Short('d').Bool()
@@ -166,10 +170,18 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		return errors.Wrap(err, "Cannot register managed resource state metrics")
 	}
 
+	metricOptions := recorderOptions(*metricsBindAddress, *pollStateMetricInterval, metricRecorder, stateMetrics)
+
 	// --max-reconcile-rate is a process-wide cap, so both scopes share one limiter.
 	globalRateLimiter := ratelimiter.NewGlobal(*maxReconcileRate)
 
-	setupFn := clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion)
+	proxyCtx, stopProxy := context.WithCancel(ctx)
+	defer stopProxy()
+	proxy, err := clients.StartEgressProxy(proxyCtx, os.Getenv(clients.AllowedEndpointHostsEnv))
+	if err != nil {
+		return errors.Wrap(err, "Cannot start namespaced egress proxy")
+	}
+	setupFn := clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion, mgr.GetAPIReader(), proxy)
 	newOptions := func(provider *ujconfig.Provider) tjcontroller.Options {
 		flags := &feature.Flags{}
 		return tjcontroller.Options{
@@ -179,16 +191,11 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 				PollInterval:            *pollInterval,
 				MaxConcurrentReconciles: *maxReconcileRate,
 				Features:                flags,
-				MetricOptions: &xpcontroller.MetricOptions{
-					PollStateMetricInterval: *pollStateMetricInterval,
-					MRMetrics:               metricRecorder,
-					MRStateMetrics:          stateMetrics,
-				},
+				MetricOptions:           metricOptions,
 			},
-			Provider:       provider,
-			WorkspaceStore: newWorkspaceStore(log, flags),
-			SetupFn:        setupFn,
-			StartWebhooks:  *certsDir != "",
+			Provider:      provider,
+			SetupFn:       setupFn,
+			StartWebhooks: *certsDir != "",
 		}
 	}
 	clusterOpts := newOptions(config.GetProvider())
@@ -225,7 +232,6 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 		return errors.Wrap(err, "SafeStart precheck failed")
 	}
 	if canSafeStart {
-		crdGate := new(gate.Gate[schema.GroupVersionKind])
 		clusterOpts.Gate = crdGate
 		namespacedOpts.Gate = crdGate
 		if err := customresourcesgate.Setup(mgr, xpcontroller.Options{

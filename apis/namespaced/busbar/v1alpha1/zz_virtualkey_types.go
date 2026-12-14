@@ -14,10 +14,13 @@ import (
 	v2 "github.com/crossplane/crossplane-runtime/v2/apis/common/v2"
 )
 
+// +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.issueAwsCredential) == has(oldSelf.issueAwsCredential) && (!has(self.issueAwsCredential) || self.issueAwsCredential == oldSelf.issueAwsCredential)",message="issueAwsCredential is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable. Replace the managed resource to change it."
 type VirtualKeyInitParameters struct {
 
-	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
+	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
 	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; configure budget windows on gateway groups.
@@ -32,8 +35,8 @@ type VirtualKeyInitParameters struct {
 	// Unsupported since busbar 1.5; configure spend limits on gateway groups.
 	MaxBudgetCents *float64 `json:"maxBudgetCents,omitempty" tf:"max_budget_cents,omitempty"`
 
-	// readable label (<= 256 chars). Immutable; changing it replaces the key.
-	// Human-readable label (<= 256 chars). Immutable; changing it replaces the key.
+	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
+	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	Name *string `json:"name,omitempty" tf:"name,omitempty"`
 
 	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
@@ -47,8 +50,8 @@ type VirtualKeyInitParameters struct {
 
 type VirtualKeyObservation struct {
 
-	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
+	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
 	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
 	// style access key id, when issue_aws_credential is true. Returned only at creation.
@@ -78,8 +81,8 @@ type VirtualKeyObservation struct {
 	// Unsupported since busbar 1.5; configure spend limits on gateway groups.
 	MaxBudgetCents *float64 `json:"maxBudgetCents,omitempty" tf:"max_budget_cents,omitempty"`
 
-	// readable label (<= 256 chars). Immutable; changing it replaces the key.
-	// Human-readable label (<= 256 chars). Immutable; changing it replaces the key.
+	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
+	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	Name *string `json:"name,omitempty" tf:"name,omitempty"`
 
 	// (Number, Deprecated) Unsupported since busbar 1.5; configure rate limits on gateway groups.
@@ -91,10 +94,13 @@ type VirtualKeyObservation struct {
 	TpmLimit *float64 `json:"tpmLimit,omitempty" tf:"tpm_limit,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.issueAwsCredential) == has(oldSelf.issueAwsCredential) && (!has(self.issueAwsCredential) || self.issueAwsCredential == oldSelf.issueAwsCredential)",message="issueAwsCredential is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable. Replace the managed resource to change it."
 type VirtualKeyParameters struct {
 
-	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
+	// (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+	// Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
 	// +kubebuilder:validation:Optional
 	AllowedPools []*string `json:"allowedPools,omitzero" tf:"allowed_pools,omitempty"`
 
@@ -113,8 +119,8 @@ type VirtualKeyParameters struct {
 	// +kubebuilder:validation:Optional
 	MaxBudgetCents *float64 `json:"maxBudgetCents,omitempty" tf:"max_budget_cents,omitempty"`
 
-	// readable label (<= 256 chars). Immutable; changing it replaces the key.
-	// Human-readable label (<= 256 chars). Immutable; changing it replaces the key.
+	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
+	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
 	Name *string `json:"name,omitempty" tf:"name,omitempty"`
 
@@ -130,6 +136,8 @@ type VirtualKeyParameters struct {
 }
 
 // VirtualKeySpec defines the desired state of VirtualKey
+// +kubebuilder:validation:XValidation:rule="(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0)",message="VirtualKey creation requires writeConnectionSecretToRef."
+// +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.issueAwsCredential) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.issueAwsCredential) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type VirtualKeySpec struct {
 	v2.ManagedResourceSpec `json:",inline"`
 	ForProvider            VirtualKeyParameters `json:"forProvider"`

@@ -19,15 +19,24 @@ func TestMetricInterval(t *testing.T) {
 }
 
 func TestMaxReconcileRate(t *testing.T) {
-	for _, rate := range []int{0, -1} {
+	for _, rate := range []int{0, -1, 1025, 1 << 31} {
 		if err := validateMaxReconcileRate(rate); err == nil {
 			t.Fatalf("accepted max-reconcile-rate %d, which never grants a reconcile token", rate)
 		}
 	}
-	for _, rate := range []int{1, 10} {
+	for _, rate := range []int{1, 10, 1024} {
 		if err := validateMaxReconcileRate(rate); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDisabledMetricsOmitStateRecorderOptions(t *testing.T) {
+	if got := recorderOptions("0", time.Second, nil, nil); got != nil {
+		t.Fatal("disabled metrics enabled periodic state scans")
+	}
+	if got := recorderOptions(":8080", time.Second, nil, nil); got == nil || got.PollStateMetricInterval != time.Second {
+		t.Fatal("serving metrics did not enable configured state scans")
 	}
 }
 

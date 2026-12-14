@@ -11,34 +11,45 @@ workflow:
 stages: [check]
 
 default:
-  tags: ["native${BUSBAR_POOL_SUFFIX}"] # ordinary build, vet, tests: class native (Mac host), run once
   interruptible: true
   retry: { max: 2, when: [runner_system_failure, stuck_or_timeout_failure, scheduler_failure] }
 
 variables:
-  BUSBAR_POOL_SUFFIX: ""   # default for MRs and before the protected group variable exists; the protected group variable (infra gitlab/ pool_suffix.tf) overrides it on protected refs
   GIT_DEPTH: "1"
   CACHE_POLICY: pull # busbar-ci templates/cache.yml: every pipeline reads the go archive; only the dev pipeline (workflow) writes it
   CACHE_SCOPE: ""
 
+# These templates supply the ordinary check pools. The protected-ref include
+# sets literal tags on each concrete job, which take precedence over these
+# inherited tags. The protected jobs therefore have no group-variable fallback.
+.native-check:
+  tags: ["native"]
+
+.unix-check:
+  tags: ["nix"]
+
+# Each job checks the tags on its actual runner before running its workload.
+#
+# The Unix pool guard uses the same check as the native jobs.
 # The Mac host carries no Go: scripts/ci-go-setup.sh installs the sha256-pinned darwin-arm64 toolchain go.mod names and
 # the golangci-lint the Makefile pins. Modules, the build cache and both tool archives come from the shared go archive
 # (busbar-ci .trusted-go-cache: .cache/go, .cache/go-build in the checkout, one archive per go.sum on the MinIO cache), so
 # a job reaches the WAN only on a miss; the tool archives are checked against their sha256 before every use.
 .go-setup:
   before_script:
+    - sh scripts/check-runner-tag.sh native
     - . scripts/ci-go-setup.sh
 
 # Generated code (apis/, examples-generated/, config/ schema) is not regenerated here: `make generate` needs the build
 # submodule and a terraform provider schema fetch, which this job does not have. go build/vet/test prove it compiles.
 go-check:
-  extends: [.go-setup, .trusted-go-cache]
+  extends: [.go-setup, .trusted-go-cache, .native-check]
   stage: check
   variables:
     DISPATCH_JOB_SIZE: M # native compile job: honest host RAM admission charge
     GOFLAGS: "-p=4 -mod=readonly -modcacherw" # four packages at a time, inside M; modules only as go.sum pins them; a module cache the slot sweep can remove
   script:
-    - test -z "$(git ls-files -z '*.go' | xargs -0 gofmt -s -l)" || { git ls-files -z '*.go' | xargs -0 gofmt -s -l; exit 1; } # tracked files only: the go archive sits in the checkout
+    - bash scripts/check-go-format.sh
     - go build ./...
     - go vet ./...
     - golangci-lint run ./...
@@ -47,34 +58,23 @@ go-check:
 # cluster/test/setup.sh against a fake kubectl (std-only Rust tests; no cluster needed). Run from the crate so its
 # rust-toolchain.toml selects the toolchain.
 ci-checks:
+  extends: .native-check
   stage: check
-  tags: ["native${BUSBAR_POOL_SUFFIX}"]
   variables:
     DISPATCH_JOB_SIZE: S
     CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   script:
+    - sh scripts/check-runner-tag.sh native
     - cd tools/ci-checks
     - cargo test --locked
 
-# Protected-ref pipelines (dev, main, qa, tags) must take protected runners: GitLab hands a protected job to
-# an unprotected runner that merge request code shares. BUSBAR_POOL_SUFFIX is a protected group variable
-# ("-protected" on protected refs, empty elsewhere), so a class tag is written "native${BUSBAR_POOL_SUFFIX}".
+# Check the running job's runner tag against the ref's isolation requirement.
 ci-pool-tags:
+  extends: .unix-check
   stage: check
-  tags: ["nix${BUSBAR_POOL_SUFFIX}"]
   interruptible: true
   script:
-    - |
-      awk '
-        /^ci-pool-tags:/ { guard = 1; next }
-        /^[^[:space:]#]/ { guard = 0 }
-        guard && /^  tags: \["nix\$\{BUSBAR_POOL_SUFFIX\}"\]/ { unix = 1 }
-        END { if (!unix) { print "ci-pool-tags requires the Unix pool for its ref"; exit 1 } }
-      ' .gitlab-ci.yml
-    - |   # a literal unprotected class tag (native, linux, x86) in this repository's CI YAML is refused
-      bad=$(awk '/^[[:space:]]*tags:[[:space:]]*\[(native|nix|linux|x86)([^-[:alnum:]_]|$)/ {print FILENAME":"FNR": "$0}' .gitlab-ci.yml)
-      if [ -n "$bad" ]; then echo "FAIL: protected-ref pipelines would run these on an unprotected runner (write the tag with the BUSBAR_POOL_SUFFIX suffix):"; echo "$bad"; exit 1; fi
-      grep -q '^  BUSBAR_POOL_SUFFIX: ""' .gitlab-ci.yml || { echo 'FAIL: .gitlab-ci.yml does not declare the default BUSBAR_POOL_SUFFIX: "" under variables:'; exit 1; }
+    - sh scripts/check-runner-tag.sh nix
 
 include:
   - local: .gitlab/ci/protected-unix-guard.yml

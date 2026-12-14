@@ -150,7 +150,7 @@ func TestWorkspaceHookSettingsSecretReferences(t *testing.T) {
 				flags := &feature.Flags{}
 				flags.Enable(feature.EnableBetaManagementPolicies)
 				store := newWorkspaceStore(logging.NewNopLogger(), flags)
-				terraform.WithDisableInit(true)(store)
+				store.DisableCLI()
 				managed.SetName("hook")
 				managed.SetUID(uuid.NewUUID())
 				t.Cleanup(func() {

@@ -61,11 +61,18 @@ spec:
             description: VirtualKeySpec defines the desired state of VirtualKey
             properties:
               forProvider:
+                x-kubernetes-validations:
+                - message: allowedPools is immutable. Replace the managed resource to change it.
+                  rule: 'has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)'
+                - message: issueAwsCredential is immutable. Replace the managed resource to change it.
+                  rule: 'has(self.issueAwsCredential) == has(oldSelf.issueAwsCredential) && (!has(self.issueAwsCredential) || self.issueAwsCredential == oldSelf.issueAwsCredential)'
+                - message: name is immutable. Replace the managed resource to change it.
+                  rule: 'has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)'
                 properties:
                   allowedPools:
                     description: |-
-                      (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-                      Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
+                      (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+                      Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
                     items:
                       type: string
                     type: array
@@ -86,8 +93,8 @@ spec:
                     type: number
                   name:
                     description: |-
-                      readable label (<= 256 chars). Immutable; changing it replaces the key.
-                      Human-readable label (<= 256 chars). Immutable; changing it replaces the key.
+                      readable label (<= 256 chars). Immutable; replace the managed resource to change it.
+                      Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
                     type: string
                   rpmLimit:
                     description: |-
@@ -101,6 +108,13 @@ spec:
                     type: number
                 type: object
               initProvider:
+                x-kubernetes-validations:
+                - message: allowedPools is immutable. Replace the managed resource to change it.
+                  rule: 'has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)'
+                - message: issueAwsCredential is immutable. Replace the managed resource to change it.
+                  rule: 'has(self.issueAwsCredential) == has(oldSelf.issueAwsCredential) && (!has(self.issueAwsCredential) || self.issueAwsCredential == oldSelf.issueAwsCredential)'
+                - message: name is immutable. Replace the managed resource to change it.
+                  rule: 'has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)'
                 description: |-
                   THIS IS A BETA FIELD. It will be honored
                   unless the Management Policies feature flag is disabled.
@@ -115,8 +129,8 @@ spec:
                 properties:
                   allowedPools:
                     description: |-
-                      (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-                      Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
+                      (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+                      Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
                     items:
                       type: string
                     type: array
@@ -137,8 +151,8 @@ spec:
                     type: number
                   name:
                     description: |-
-                      readable label (<= 256 chars). Immutable; changing it replaces the key.
-                      Human-readable label (<= 256 chars). Immutable; changing it replaces the key.
+                      readable label (<= 256 chars). Immutable; replace the managed resource to change it.
+                      Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
                     type: string
                   rpmLimit:
                     description: |-
@@ -210,6 +224,10 @@ spec:
             - forProvider
             type: object
             x-kubernetes-validations:
+            - message: VirtualKey creation requires writeConnectionSecretToRef.
+              rule: '(has(self.managementPolicies) && !(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies || ''Update'' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0)'
+            - message: Initial immutable fields cannot be added or removed. Replace the managed resource to change them.
+              rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.issueAwsCredential) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.issueAwsCredential) && !has(oldSelf.initProvider.name))'
             - message: spec.forProvider.name is a required parameter
               rule: '!(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies
                 || ''Update'' in self.managementPolicies) || has(self.forProvider.name)
@@ -221,8 +239,8 @@ spec:
                 properties:
                   allowedPools:
                     description: |-
-                      (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
-                      Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; changing it replaces the key (the mint spec is fixed at creation).
+                      (List of String) Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
+                      Pools this key may target. Unset means all pools; an empty list means no pools. Immutable; replace the managed resource to change the pool restriction.
                     items:
                       type: string
                     type: array
@@ -261,8 +279,8 @@ spec:
                     type: number
                   name:
                     description: |-
-                      readable label (<= 256 chars). Immutable; changing it replaces the key.
-                      Human-readable label (<= 256 chars). Immutable; changing it replaces the key.
+                      readable label (<= 256 chars). Immutable; replace the managed resource to change it.
+                      Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
                     type: string
                   rpmLimit:
                     description: |-

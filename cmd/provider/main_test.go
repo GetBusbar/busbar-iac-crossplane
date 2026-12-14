@@ -8,18 +8,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/GetBusbar/busbar-iac-crossplane/internal/testutil"
-
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/statemetrics"
 	"github.com/prometheus/client_golang/prometheus"
 	authv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+
+	"github.com/GetBusbar/busbar-iac-crossplane/internal/testutil"
 )
 
 // fakeAPIServer answers the discovery and SelfSubjectAccessReview requests the
@@ -214,7 +216,8 @@ func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
 	server := newFakeAPIServer(t, true, 0)
 	registry := prometheus.NewRegistry()
 	args := requiredArgs("--debug", "--enable-changelogs", "--changelogs-socket-path=/nonexistent/changelogs.sock")
-	if err := run(shortContext(t), args, server.config, registry); err != nil {
+	gate := &recordingGate{}
+	if err := runWithGate(shortContext(t), args, server.config, registry, gate); err != nil {
 		t.Fatalf("run() error = %v", err)
 	}
 	want := []string{
@@ -224,6 +227,20 @@ func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
 	}
 	if got := server.reviewedVerbs(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("reviewed verbs = %v; want %v", got, want)
+	}
+	for _, group := range []string{"busbar.busbar.crossplane.io", "busbar.busbar.m.crossplane.io"} {
+		for _, kind := range []string{"Config", "Hook", "VirtualKey"} {
+			gvk := schema.GroupVersionKind{Group: group, Version: "v1alpha1", Kind: kind}
+			if !gate.registered(gvk) {
+				t.Errorf("controller %s was not registered for SafeStart", gvk)
+			}
+		}
+	}
+	shared := schema.GroupVersion{Group: "busbar.m.crossplane.io", Version: "v1beta1"}
+	for _, kind := range []string{"ProviderConfig", "ClusterProviderConfig"} {
+		if !gate.registered(shared.WithKind(kind), shared.WithKind("ProviderConfigUsage")) {
+			t.Errorf("SafeStart must gate %s independently with its usage CRD", kind)
+		}
 	}
 	// The managed resource metrics must be registered with the supplied registry.
 	if err := registry.Register(managed.NewMRMetricRecorder()); !errors.As(err, &prometheus.AlreadyRegisteredError{}) {
@@ -235,6 +252,27 @@ func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "Cannot setup CRD gate") {
 		t.Fatalf("second run() error = %v; want CRD gate set-up error", err)
 	}
+}
+
+type recordingGate struct {
+	dependencies [][]schema.GroupVersionKind
+}
+
+func (g *recordingGate) Register(_ func(), dependencies ...schema.GroupVersionKind) {
+	g.dependencies = append(g.dependencies, dependencies)
+}
+
+func (g *recordingGate) Set(schema.GroupVersionKind, bool) bool {
+	return false
+}
+
+func (g *recordingGate) registered(dependencies ...schema.GroupVersionKind) bool {
+	for _, actual := range g.dependencies {
+		if slices.Equal(actual, dependencies) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestRunWithoutCRDWatchSetsUpControllersBeforeStart(t *testing.T) {

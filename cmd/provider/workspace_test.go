@@ -42,7 +42,7 @@ func TestWorkspaceManagementPolicies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			flags := &feature.Flags{}
 			store := newWorkspaceStore(logging.NewNopLogger(), flags)
-			terraform.WithDisableInit(true)(store) // Only produce files; never execute Terraform.
+			store.DisableCLI()
 			flags.Enable(feature.EnableBetaManagementPolicies)
 			tc.managed.SetName("hook")
 			tc.managed.SetUID(uuid.NewUUID())
@@ -164,7 +164,7 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 				flags := &feature.Flags{}
 				flags.Enable(feature.EnableBetaManagementPolicies)
 				store := newWorkspaceStore(logging.NewNopLogger(), flags)
-				terraform.WithDisableInit(true)(store)
+				store.DisableCLI()
 				managed.SetName("config")
 				managed.SetUID(uuid.NewUUID())
 				t.Cleanup(func() {
@@ -208,5 +208,88 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestWorkspaceIgnoresSensitiveInitWhenManagementPoliciesAreDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		tr       resource.Terraformed
+		provider *ujconfig.Provider
+		field    string
+		ref      string
+	}{
+		{&cluster.Config{}, config.GetProvider(), "document", "documentSecretRef"},
+		{&cluster.Hook{}, config.GetProvider(), "settings", "settingsSecretRef"},
+		{&namespaced.Config{}, config.GetProviderNamespaced(), "document", "documentSecretRef"},
+		{&namespaced.Hook{}, config.GetProviderNamespaced(), "settings", "settingsSecretRef"},
+	} {
+		t.Run(tc.tr.GetTerraformResourceType()+"/"+fmt.Sprintf("%T", tc.tr), func(t *testing.T) {
+			fixture := fmt.Sprintf(`{"metadata":{"name":"fixture","namespace":"default"},"spec":{"initProvider":{%q:{"name":"%s","namespace":"default","key":"%s"}}}}`, tc.ref, testConfigSecretName, testDocumentKey)
+			if err := json.Unmarshal([]byte(fixture), tc.tr); err != nil {
+				t.Fatal(err)
+			}
+			tc.tr.SetUID(uuid.NewUUID())
+			store := newWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			store.DisableCLI()
+			t.Cleanup(func() { _ = store.Remove(tc.tr) })
+			reader := newConfigSecretReader(t, `{"ignored":true}`)
+			setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+			if _, err := store.Workspace(context.Background(), reader, tc.tr, setup, tc.provider.Resources[tc.tr.GetTerraformResourceType()]); err != nil {
+				t.Fatal(err)
+			}
+			main := readMainTerraform(t, tc.tr)
+			if _, found := main.Resource[tc.tr.GetTerraformResourceType()]["fixture"][tc.field]; found || len(reader.selected) != 0 {
+				t.Fatalf("disabled initProvider resolved %s: %#v", tc.field, reader.selected)
+			}
+		})
+	}
+}
+
+type mainTerraform struct {
+	Provider map[string]map[string]any            `json:"provider"`
+	Resource map[string]map[string]map[string]any `json:"resource"`
+}
+
+func readMainTerraform(t *testing.T, tr resource.Terraformed) mainTerraform {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(os.TempDir(), string(tr.GetUID()), "main.tf.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var main mainTerraform
+	if err := json.Unmarshal(data, &main); err != nil {
+		t.Fatal(err)
+	}
+	return main
+}
+
+func TestWorkspaceEscapesLiteralProviderAndResourceValues(t *testing.T) {
+	const token = `${file("a")}`
+	const document = `{"value":"${file(\"b\")} %{ if true }"}`
+	obj := &cluster.Config{ObjectMeta: metav1.ObjectMeta{Name: "fixture", UID: uuid.NewUUID()}}
+	obj.Spec.ForProvider.DocumentSecretRef = &xpv1.SecretKeySelector{
+		SecretReference: xpv1.SecretReference{Name: testConfigSecretName, Namespace: testDefault},
+		Key:             testDocumentKey,
+	}
+	store := newWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	store.DisableCLI()
+	t.Cleanup(func() { _ = store.Remove(obj) })
+	setup := terraform.Setup{
+		Version:       testTerraformVersion,
+		Requirement:   terraform.ProviderRequirement{Source: testProviderSource},
+		Configuration: terraform.ProviderConfiguration{"token": token, "insecure": false},
+	}
+	if _, err := store.Workspace(context.Background(), newConfigSecretReader(t, document), obj, setup, config.GetProvider().Resources[obj.GetTerraformResourceType()]); err != nil {
+		t.Fatal(err)
+	}
+	main := readMainTerraform(t, obj)
+	if main.Provider["busbar"]["token"] != `$${file("a")}` || main.Provider["busbar"]["insecure"] != false {
+		t.Fatalf("provider configuration was not escaped literally: %#v", main.Provider)
+	}
+	if got := main.Resource[obj.GetTerraformResourceType()]["fixture"]["document"]; got != `{"value":"$${file(\"b\")} %%{ if true }"}` {
+		t.Fatalf("workspace document = %#v", got)
+	}
+	if setup.Configuration["token"] != token {
+		t.Fatal("workspace rewrote the original provider configuration")
 	}
 }

@@ -68,6 +68,17 @@ environment. A namespaced `ProviderConfig` must use `source: Secret`, and its
 credentials must set both `endpoint` and `token`, so it never reaches the
 provider process environment or filesystem.
 
+`ClusterProviderConfig.spec.allowedNamespaces` defaults to denying all
+namespaces. During upgrade, populate it on existing ClusterProviderConfigs
+with the namespaces that already use them. Use `"*"` only for deliberate
+cluster-wide access. [Example ClusterProviderConfig](examples/namespaced/providerconfig/clusterproviderconfig.yaml)
+
+To drain an individual VirtualKey or Hook after revoking namespace access,
+a cluster administrator can add its Kubernetes UID and existing Busbar
+identity to `spec.deletionGrants` as `resourceUID` and `externalName`.
+The grant applies during external deletion while the object references that
+ClusterProviderConfig. Remove the grant after cleanup.
+
 ## Usage
 
 ```bash
@@ -75,6 +86,22 @@ kubectl apply -f examples/cluster/busbar/virtualkey.yaml
 kubectl apply -f examples/cluster/busbar/hook.yaml
 kubectl apply -f examples/cluster/busbar/config.yaml
 ```
+
+Set `spec.writeConnectionSecretToRef` before creating a VirtualKey. Busbar
+returns the credential once, at mint time. An observe-only resource can omit
+the Secret reference.
+
+VirtualKey names, allowed pools, and AWS credential issuance are immutable.
+Hook identity and access grants (kind, prompt, and user) are immutable. To
+replace a VirtualKey, create a second managed resource with the desired
+settings and a new Secret, move consumers to it, then delete the original
+with external deletion enabled. For a Hook that must keep its external name,
+delete the original with external deletion enabled, wait until it is gone,
+then create its replacement.
+
+To adopt an existing Config singleton, set the
+`crossplane.io/external-name: config` annotation explicitly. A new Config
+without the annotation applies its document during creation.
 
 ## Developing
 

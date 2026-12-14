@@ -34,14 +34,18 @@ func newManager(t *testing.T, logged *[]string) ctrl.Manager {
 	return mgr
 }
 
-// recordingGate keeps the registered callback so the test decides when it runs.
-type recordingGate struct {
+type gateRegistration struct {
 	callback func()
 	gvks     []schema.GroupVersionKind
 }
 
+// recordingGate keeps each registered callback so the test decides when it runs.
+type recordingGate struct {
+	registrations []gateRegistration
+}
+
 func (g *recordingGate) Register(callback func(), gvks ...schema.GroupVersionKind) {
-	g.callback, g.gvks = callback, gvks
+	g.registrations = append(g.registrations, gateRegistration{callback: callback, gvks: gvks})
 }
 
 func (g *recordingGate) Set(schema.GroupVersionKind, bool) bool { return false }
@@ -52,10 +56,20 @@ func setupGatedAndOpen(t *testing.T, mgr ctrl.Manager) {
 	if err := SetupGated(mgr, controller.Options{Options: xpcontroller.Options{Logger: logging.NewNopLogger(), Gate: g}}); err != nil {
 		t.Fatal(err)
 	}
-	if want := []schema.GroupVersionKind{v1beta1.ClusterProviderConfigGroupVersionKind, v1beta1.ProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind}; !reflect.DeepEqual(g.gvks, want) {
-		t.Fatalf("gated on %v; want %v", g.gvks, want)
+	want := [][]schema.GroupVersionKind{
+		{v1beta1.ClusterProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind},
+		{v1beta1.ProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind},
 	}
-	g.callback()
+	got := make([][]schema.GroupVersionKind, len(g.registrations))
+	for i, reg := range g.registrations {
+		got[i] = reg.gvks
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("gated on %v; want %v", got, want)
+	}
+	for _, reg := range g.registrations {
+		reg.callback()
+	}
 }
 
 // Controller names are unique per process, which makes a second set-up of the

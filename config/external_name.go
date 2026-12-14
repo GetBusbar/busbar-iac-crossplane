@@ -21,7 +21,13 @@ import (
 //     attribute; ImportState passes through name) -> NameAsIdentifier.
 var ExternalNameConfigs = map[string]config.ExternalName{
 	busbar.VirtualKeyResource: config.IdentifierFromProvider,
-	busbar.ConfigResource:     config.IdentifierFromProvider,
+	busbar.ConfigResource: config.NewExternalNameFrom(config.IdentifierFromProvider,
+		config.WithGetExternalNameFn(func(_ config.GetExternalNameFn, state map[string]any) (string, error) {
+			if state["id"] != "config" {
+				return "", errors.New("terraform state is missing the Config singleton ID")
+			}
+			return "config", nil
+		})),
 	busbar.HookResource: config.NewExternalNameFrom(config.NameAsIdentifier,
 		config.WithGetExternalNameFn(func(_ config.GetExternalNameFn, state map[string]any) (string, error) {
 			name, ok := state["name"].(string)

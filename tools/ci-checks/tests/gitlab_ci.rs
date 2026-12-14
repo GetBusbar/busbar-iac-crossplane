@@ -17,11 +17,32 @@ fn read(path: &str) -> String {
 
 #[test]
 fn golangci_lint_runs_with_the_repo_config() {
-    // F253: .golangci.yml (gosec, errcheck, errorlint, noctx ...) is enforced on every merge request.
-    assert!(
-        ci().contains("golangci-lint run"),
-        "go-check does not run golangci-lint"
-    );
+    assert!(active_go_lint(&ci()), "go-check does not run golangci-lint");
+    assert!(!active_go_lint(
+        "go-check:\n  script:\n    # - golangci-lint run ./...\nother:\n  script:\n    - golangci-lint run ./...\n"
+    ));
+}
+
+fn active_go_lint(pipeline: &str) -> bool {
+    let job = pipeline
+        .lines()
+        .skip_while(|line| *line != "go-check:")
+        .skip(1);
+    let mut script = false;
+    for line in job {
+        if line.is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        if !line.starts_with(' ') {
+            break;
+        }
+        if !line.starts_with("    ") {
+            script = line == "  script:";
+        } else if script && line.trim() == "- golangci-lint run ./..." {
+            return true;
+        }
+    }
+    false
 }
 
 #[test]
@@ -111,7 +132,7 @@ fn go_check_reads_the_shared_go_archive() {
         "busbar-ci templates/cache.yml is not included"
     );
     assert!(
-        ci.contains("extends: [.go-setup, .trusted-go-cache]"),
+        ci.contains("extends: [.go-setup, .trusted-go-cache, .native-check]"),
         "go-check does not extend .trusted-go-cache"
     );
     assert_eq!(
@@ -144,4 +165,30 @@ fn go_check_reads_the_shared_go_archive() {
         setup.contains("$CI_PROJECT_DIR/.cache/go/pkg/mod/cache/dl"),
         "the tool archives are not kept inside the go archive"
     );
+}
+
+#[test]
+fn protected_include_pins_each_check_to_its_protected_pool() {
+    let pipeline = ci();
+    assert!(pipeline.contains("local: .gitlab/ci/protected-unix-guard.yml"));
+    assert!(pipeline.contains(
+        r#"if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE != "merge_request_event"'"#
+    ));
+    let protected = read(".gitlab/ci/protected-unix-guard.yml");
+    for (job, tag) in [
+        ("go-check", "native-protected"),
+        ("ci-checks", "native-protected"),
+        ("ci-pool-tags", "nix-protected"),
+    ] {
+        assert!(protected.contains(&format!("\n{job}:\n  tags: [\"{tag}\"]")));
+        let header = format!("\n{job}:\n");
+        let root_job = pipeline
+            .split_once(header.as_str())
+            .unwrap()
+            .1
+            .lines()
+            .take_while(|line| line.is_empty() || line.starts_with(' '))
+            .collect::<Vec<_>>();
+        assert!(root_job.iter().all(|line| !line.starts_with("  tags:")));
+    }
 }
