@@ -95,6 +95,7 @@ func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretCli
 		return "", errors.New("cannot copy terraformed resource")
 	}
 	tr.SetName(terraformLabel(tr.GetName()))
+	defer useEffectiveManagementPolicies(tr, s.flags.Enabled(feature.EnableBetaManagementPolicies))()
 	if !s.flags.Enabled(feature.EnableBetaManagementPolicies) {
 		clearSensitiveInit(tr)
 	}
@@ -163,6 +164,43 @@ func stateIdentity(state *tfjson.StateV4, kind string) string {
 func stateMatchesIdentity(state *tfjson.StateV4, tr resource.Terraformed) bool {
 	id := meta.GetExternalName(tr)
 	return id != "" && stateIdentity(state, tr.GetTerraformResourceType()) == id
+}
+
+// Reuse the exact configuration that minted the key, changing only its destroy
+// guard. The caller restores the guard as soon as synchronous destroy returns.
+func allowUnpublishedKeyDestroy(tr resource.Terraformed) (func() error, error) {
+	dir := workspaceDir(tr)
+	state, err := readState(filepath.Join(dir, stateFilename))
+	if err != nil {
+		return nil, err
+	}
+	if !stateMatchesIdentity(state, tr) {
+		return nil, errors.New("terraform state does not match the newly minted key's external name")
+	}
+	path := filepath.Join(dir, mainFilename)
+	raw, err := os.ReadFile(path) //nolint:gosec // path is inside the managed resource's UID workspace
+	if err != nil {
+		return nil, err
+	}
+	var main map[string]any
+	if err := tfjson.JSParser.Unmarshal(raw, &main); err != nil {
+		return nil, err
+	}
+	resources, _ := main["resource"].(map[string]any)
+	instances, _ := resources[tr.GetTerraformResourceType()].(map[string]any)
+	params, _ := instances[terraformLabel(tr.GetName())].(map[string]any)
+	lifecycle, _ := params["lifecycle"].(map[string]any)
+	if lifecycle["prevent_destroy"] != true {
+		return nil, errors.New("expected a protected VirtualKey workspace for rollback")
+	}
+	lifecycle["prevent_destroy"] = false
+	if err := writeJSON(path, main); err != nil {
+		return nil, err
+	}
+	return func() error {
+		lifecycle["prevent_destroy"] = true
+		return writeJSON(path, main)
+	}, nil
 }
 
 func readState(path string) (*tfjson.StateV4, error) {

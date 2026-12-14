@@ -207,18 +207,45 @@ func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Re
 	if err := currentLegacyConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
 		return nil, errors.Join(err, clearStaleLegacyUsage(ctx, crClient, reader, mg))
 	}
+	if meta.WasDeleted(pc) {
+		usage := &clusterv1beta1.ProviderConfigUsage{}
+		if err := requireExistingUsage(ctx, reader, pc, mg, usage, clusterv1beta1.ProviderConfigKind); err != nil {
+			return nil, errors.Join(err, clearStaleLegacyUsage(ctx, crClient, reader, mg))
+		}
+		return toSharedPCSpec(pc), nil
+	}
 	uid := pc.GetUID()
-	t := resource.NewLegacyProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient, owner: mg.GetUID()}, &clusterv1beta1.ProviderConfigUsage{})
+	check := checkUsageTarget(reader, key, pc)
+	usageClient := &labelSafeUsageClient{
+		Client: crClient, owner: mg.GetUID(), configUID: uid,
+		configKind: clusterv1beta1.ProviderConfigKind, configName: configRef.Name, checkConfig: check,
+	}
+	t := resource.NewLegacyProviderConfigUsageTracker(usageClient, &clusterv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, errors.Wrap(err, errTrackUsage)
 	}
-	if err := currentLegacyConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
+	err := currentLegacyConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled)
+	if err := usageClient.checkRegistration(ctx, pc, err); err != nil {
 		return nil, err
 	}
-	if uid != pc.GetUID() {
-		return nil, errors.New("referenced ProviderConfig was replaced while recording usage")
-	}
 	return toSharedPCSpec(pc), nil
+}
+
+func checkUsageTarget(reader client.Reader, key client.ObjectKey, pc client.Object) func(context.Context) error {
+	uid := pc.GetUID()
+	return func(ctx context.Context) error {
+		current := pc.DeepCopyObject().(client.Object)
+		if err := reader.Get(ctx, key, current); err != nil {
+			return errors.Wrap(err, errGetProviderConfig)
+		}
+		if current.GetUID() != uid {
+			return errors.New("referenced ProviderConfig was replaced while recording usage")
+		}
+		if meta.WasDeleted(current) {
+			return errors.New("referenced ProviderConfig is terminating")
+		}
+		return nil
+	}
 }
 
 func currentLegacyConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc *clusterv1beta1.ProviderConfig, mg resource.LegacyManaged, managementPoliciesEnabled bool) error { //nolint:staticcheck // still handling cluster-scoped behavior
@@ -260,16 +287,26 @@ func resolveModern(ctx context.Context, crClient client.Client, reader client.Re
 	if err := currentConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
 		return nil, false, errors.Join(err, clearStaleUsage(ctx, crClient, reader, mg))
 	}
+	if meta.WasDeleted(pc) {
+		usage := &namespacedv1beta1.ProviderConfigUsage{}
+		if err := requireExistingUsage(ctx, reader, pc, mg, usage, configRef.Kind); err != nil {
+			return nil, false, errors.Join(err, clearStaleUsage(ctx, crClient, reader, mg))
+		}
+		return modernCredentials(pc, mg.GetNamespace())
+	}
 	uid := pc.GetUID()
-	t := resource.NewProviderConfigUsageTracker(labelSafeUsageClient{Client: crClient, owner: mg.GetUID()}, &namespacedv1beta1.ProviderConfigUsage{})
+	check := checkUsageTarget(reader, key, pc)
+	usageClient := &labelSafeUsageClient{
+		Client: crClient, owner: mg.GetUID(), configUID: uid,
+		configKind: configRef.Kind, configName: configRef.Name, checkConfig: check,
+	}
+	t := resource.NewProviderConfigUsageTracker(usageClient, &namespacedv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, false, errors.Wrap(err, errTrackUsage)
 	}
-	if err := currentConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled); err != nil {
+	err = currentConfig(ctx, reader, key, pc, mg, managementPoliciesEnabled)
+	if err := usageClient.checkRegistration(ctx, pc, err); err != nil {
 		return nil, false, err
-	}
-	if uid != pc.GetUID() {
-		return nil, false, errors.New("referenced ProviderConfig was replaced while recording usage")
 	}
 	return modernCredentials(pc, mg.GetNamespace())
 }

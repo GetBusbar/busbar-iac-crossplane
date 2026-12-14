@@ -244,11 +244,83 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 					}
 					added := maps.Clone(spec)
 					added["initProvider"] = map[string]any{name: tc.original[name]}
-					validate(added, spec, initialImmutable)
-					validate(spec, added, initialImmutable)
+					want := initialImmutable
+					if name == "issue" {
+						want = "issue is immutable"
+					}
+					validate(added, spec, want)
+					validate(spec, added, want)
 				}
 			})
 		}
+	}
+}
+
+func TestPackagedVirtualKeySigV4Migration(t *testing.T) {
+	publicID := func(id string) map[string]any {
+		return map[string]any{"atProvider": map[string]any{"issuedPublicId": id}}
+	}
+	for _, group := range []string{testClusterGroup, testNamespacedGroup} {
+		t.Run(group, func(t *testing.T) {
+			structural := structuralSchema(t, servedSchema(t, group+"_virtualkeys", "v1alpha1"))
+			validator := schemacel.NewValidator(structural, true, 1_000_000)
+			for _, branch := range []string{"forProvider", "initProvider"} {
+				t.Run(branch, func(t *testing.T) {
+					object := func(issue string, status map[string]any) map[string]any {
+						ref := map[string]any{testFieldName: "connection"}
+						if group == testClusterGroup {
+							ref["namespace"] = "default"
+						}
+						spec := map[string]any{
+							"managementPolicies":         []any{"*"},
+							"forProvider":                map[string]any{testFieldName: "checkout"},
+							"writeConnectionSecretToRef": ref,
+						}
+						if issue != "" {
+							if branch == "initProvider" {
+								spec[branch] = map[string]any{}
+							}
+							spec[branch].(map[string]any)["issue"] = issue
+						}
+						obj := map[string]any{"spec": spec}
+						if status != nil {
+							obj["status"] = status
+						}
+						return obj
+					}
+					issued := publicID("AKIAEXAMPLE")
+					for _, tc := range []struct {
+						name, before, after string
+						oldStatus           map[string]any
+						allow               bool
+					}{
+						{"legacy migration", "", "sigv4", issued, true},
+						{"unchanged after migration", "sigv4", "sigv4", issued, true},
+						{"migration cannot change issue", "sigv4", "other", issued, false},
+						{"migration cannot remove issue", "sigv4", "", issued, false},
+						{"missing old status", "", "sigv4", nil, false},
+						{"missing old atProvider", "", "sigv4", map[string]any{}, false},
+						{"missing old public ID", "", "sigv4", map[string]any{"atProvider": map[string]any{}}, false},
+						{"empty old public ID", "", "sigv4", publicID(""), false},
+						{"legacy migration cannot select another kind", "", "other", issued, false},
+						{"another kind cannot migrate", "other", "sigv4", issued, false},
+					} {
+						t.Run(tc.name, func(t *testing.T) {
+							// A public ID in the new object must never authorize the transition.
+							errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural,
+								object(tc.after, issued), object(tc.before, tc.oldStatus), 1_000_000)
+							if tc.allow && len(errs) == 0 {
+								return
+							}
+							if !tc.allow && len(errs) == 1 && strings.Contains(errs[0].Detail, "issue is immutable") {
+								return
+							}
+							t.Fatalf("admit = %t, CEL errors = %v", tc.allow, errs)
+						})
+					}
+				})
+			}
+		})
 	}
 }
 

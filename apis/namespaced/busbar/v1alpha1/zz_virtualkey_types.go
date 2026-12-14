@@ -16,7 +16,6 @@ import (
 // +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.expiresAt) == has(oldSelf.expiresAt) && (!has(self.expiresAt) || self.expiresAt == oldSelf.expiresAt)",message="expiresAt is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.expiresIn) == has(oldSelf.expiresIn) && (!has(self.expiresIn) || self.expiresIn == oldSelf.expiresIn)",message="expiresIn is immutable. Replace the managed resource to change it."
-// +kubebuilder:validation:XValidation:rule="has(self.issue) == has(oldSelf.issue) && (!has(self.issue) || self.issue == oldSelf.issue)",message="issue is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable. Replace the managed resource to change it."
 type VirtualKeyInitParameters struct {
@@ -109,7 +108,6 @@ type VirtualKeyObservation struct {
 // +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.expiresAt) == has(oldSelf.expiresAt) && (!has(self.expiresAt) || self.expiresAt == oldSelf.expiresAt)",message="expiresAt is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.expiresIn) == has(oldSelf.expiresIn) && (!has(self.expiresIn) || self.expiresIn == oldSelf.expiresIn)",message="expiresIn is immutable. Replace the managed resource to change it."
-// +kubebuilder:validation:XValidation:rule="has(self.issue) == has(oldSelf.issue) && (!has(self.issue) || self.issue == oldSelf.issue)",message="issue is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.labels) == has(oldSelf.labels) && (!has(self.labels) || self.labels == oldSelf.labels)",message="labels is immutable. Replace the managed resource to change it."
 // +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable. Replace the managed resource to change it."
 type VirtualKeyParameters struct {
@@ -158,7 +156,7 @@ type VirtualKeyParameters struct {
 
 // VirtualKeySpec defines the desired state of VirtualKey
 // +kubebuilder:validation:XValidation:rule="(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0)",message="VirtualKey creation requires writeConnectionSecretToRef."
-// +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.expiresAt) && !has(self.initProvider.expiresIn) && !has(self.initProvider.issue) && !has(self.initProvider.labels) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.expiresAt) && !has(oldSelf.initProvider.expiresIn) && !has(oldSelf.initProvider.issue) && !has(oldSelf.initProvider.labels) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
+// +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.expiresAt) && !has(self.initProvider.expiresIn) && !has(self.initProvider.labels) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.expiresAt) && !has(oldSelf.initProvider.expiresIn) && !has(oldSelf.initProvider.labels) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type VirtualKeySpec struct {
 	ManagedResourceSpec `json:",inline"`
 	ForProvider         VirtualKeyParameters `json:"forProvider"`
@@ -191,6 +189,8 @@ type VirtualKeyStatus struct {
 // +kubebuilder:printcolumn:name="EXTERNAL-NAME",type="string",JSONPath=".metadata.annotations.crossplane\\.io/external-name"
 // +kubebuilder:printcolumn:name="AGE",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:resource:scope=Namespaced,categories={crossplane,managed,busbar}
+// +kubebuilder:validation:XValidation:rule="(has(self.spec.forProvider.issue) == has(oldSelf.spec.forProvider.issue) && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue == oldSelf.spec.forProvider.issue)) || (!has(oldSelf.spec.forProvider.issue) && has(self.spec.forProvider.issue) && self.spec.forProvider.issue == 'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId) > 0)",message="issue is immutable. Replace the managed resource to change it."
+// +kubebuilder:validation:XValidation:rule="((has(self.spec.initProvider) && has(self.spec.initProvider.issue)) == (has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue)) && (!(has(self.spec.initProvider) && has(self.spec.initProvider.issue)) || self.spec.initProvider.issue == oldSelf.spec.initProvider.issue)) || (!(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue)) && (has(self.spec.initProvider) && has(self.spec.initProvider.issue)) && self.spec.initProvider.issue == 'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId) > 0)",message="issue is immutable. Replace the managed resource to change it."
 type VirtualKey struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

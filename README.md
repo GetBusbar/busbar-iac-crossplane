@@ -79,6 +79,11 @@ identity to `spec.deletionGrants` as `resourceUID` and `externalName`.
 The grant applies during external deletion while the object references that
 ClusterProviderConfig. Remove the grant after cleanup.
 
+While a ProviderConfig is terminating, external cleanup requires an existing
+usage bound to that ProviderConfig's UID. After upgrading, let managed
+resources reconcile against their active ProviderConfig to record that binding
+before deleting the ProviderConfig.
+
 ## Usage
 
 ```bash
@@ -98,6 +103,12 @@ settings and a new Secret, move consumers to it, then delete the original
 with external deletion enabled. For a Hook that must keep its external name,
 delete the original with external deletion enabled, wait until it is gone,
 then create its replacement.
+
+After upgrading the provider from 1.5 to 1.6, wait until an existing
+VirtualKey created with `issueAwsCredential: true` reports a nonempty
+`status.atProvider.issuedPublicId`. Then replace `issueAwsCredential: true`
+with `issue: sigv4` in the same provider block of the existing manifest and
+apply it in place. The existing key and its connection Secret are preserved.
 
 To adopt an existing Config singleton, set the
 `crossplane.io/external-name: config` annotation explicitly. A new Config
