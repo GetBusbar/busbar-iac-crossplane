@@ -204,25 +204,47 @@ func resolveLegacy(ctx context.Context, crClient client.Client, reader client.Re
 	}
 	pc := &clusterv1beta1.ProviderConfig{}
 	key := client.ObjectKey{Name: configRef.Name}
-	lookupErr := reader.Get(ctx, key, pc)
+	if err := currentLegacyConfig(ctx, reader, key, pc, mg); err != nil {
+		return nil, errors.Join(err, clearStaleLegacyUsage(ctx, crClient, reader, mg))
+	}
 	uid := pc.GetUID()
 	t := resource.NewLegacyProviderConfigUsageTracker(crClient, &clusterv1beta1.ProviderConfigUsage{})
 	if err := t.Track(ctx, mg); err != nil {
 		return nil, errors.Wrap(err, errTrackUsage)
 	}
-	if lookupErr != nil {
-		return nil, errors.Wrap(lookupErr, errGetProviderConfig)
-	}
-	if err := reader.Get(ctx, key, pc); err != nil {
-		return nil, errors.Wrap(err, errGetProviderConfig)
+	if err := currentLegacyConfig(ctx, reader, key, pc, mg); err != nil {
+		return nil, err
 	}
 	if uid != pc.GetUID() {
 		return nil, errors.New("referenced ProviderConfig was replaced while recording usage")
 	}
-	if meta.WasDeleted(pc) && !deletingExternalResource(mg) {
-		return nil, errors.New("referenced ProviderConfig is terminating")
-	}
 	return toSharedPCSpec(pc), nil
+}
+
+func currentLegacyConfig(ctx context.Context, reader client.Reader, key client.ObjectKey, pc *clusterv1beta1.ProviderConfig, mg resource.LegacyManaged) error { //nolint:staticcheck // still handling cluster-scoped behavior
+	if err := reader.Get(ctx, key, pc); err != nil {
+		return errors.Wrap(err, errGetProviderConfig)
+	}
+	if meta.WasDeleted(pc) && !deletingExternalResource(mg) {
+		return errors.New("referenced ProviderConfig is terminating")
+	}
+	return nil
+}
+
+func clearStaleLegacyUsage(ctx context.Context, c client.Client, reader client.Reader, mg resource.LegacyManaged) error { //nolint:staticcheck // still handling cluster-scoped behavior
+	if mg.GetUID() == "" {
+		return nil
+	}
+	usage := &clusterv1beta1.ProviderConfigUsage{}
+	key := client.ObjectKey{Name: string(mg.GetUID())}
+	if err := reader.Get(ctx, key, usage); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(usage, mg) || usage.GetProviderConfigReference() == *mg.GetProviderConfigReference() {
+		return nil
+	}
+	uid, version := usage.GetUID(), usage.GetResourceVersion()
+	return client.IgnoreNotFound(c.Delete(ctx, usage, client.Preconditions{UID: &uid, ResourceVersion: &version}))
 }
 
 func resolveModern(ctx context.Context, crClient client.Client, reader client.Reader, mg resource.ModernManaged) (*namespacedv1beta1.ProviderCredentials, bool, error) {
@@ -298,6 +320,9 @@ func modernCredentials(pc client.Object, namespace string) (*namespacedv1beta1.P
 }
 
 func clearStaleUsage(ctx context.Context, c client.Client, reader client.Reader, mg resource.ModernManaged) error {
+	if mg.GetUID() == "" {
+		return nil
+	}
 	usage := &namespacedv1beta1.ProviderConfigUsage{}
 	key := client.ObjectKey{Namespace: mg.GetNamespace(), Name: string(mg.GetUID())}
 	if err := reader.Get(ctx, key, usage); err != nil {

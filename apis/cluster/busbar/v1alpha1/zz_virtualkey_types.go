@@ -135,7 +135,7 @@ type VirtualKeyParameters struct {
 }
 
 // VirtualKeySpec defines the desired state of VirtualKey
-// +kubebuilder:validation:XValidation:rule="(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && self.writeConnectionSecretToRef.name != ” && self.writeConnectionSecretToRef.namespace != ”)",message="VirtualKey creation requires writeConnectionSecretToRef."
+// +kubebuilder:validation:XValidation:rule="(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0 && size(self.writeConnectionSecretToRef.namespace) > 0)",message="VirtualKey creation requires writeConnectionSecretToRef."
 // +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.issueAwsCredential) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.issueAwsCredential) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type VirtualKeySpec struct {
 	v1.ResourceSpec `json:",inline"`

@@ -225,7 +225,7 @@ spec:
             type: object
             x-kubernetes-validations:
             - message: VirtualKey creation requires writeConnectionSecretToRef.
-              rule: '(has(self.managementPolicies) && !(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies || ''Update'' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && self.writeConnectionSecretToRef.name != '''')'
+              rule: '(has(self.managementPolicies) && !(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies || ''Update'' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0)'
             - message: Initial immutable fields cannot be added or removed. Replace the managed resource to change them.
               rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.issueAwsCredential) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.issueAwsCredential) && !has(oldSelf.initProvider.name))'
             - message: spec.forProvider.name is a required parameter

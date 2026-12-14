@@ -87,9 +87,9 @@ func validation(rule, message string) string {
 }
 
 func connectionSecretValidation(scope string) string {
-	rule := "(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && self.writeConnectionSecretToRef.name != ''"
+	rule := "(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0"
 	if scope == scopeCluster {
-		rule += " && self.writeConnectionSecretToRef.namespace != ''"
+		rule += " && size(self.writeConnectionSecretToRef.namespace) > 0"
 	}
 	return validation(rule+")", "VirtualKey creation requires writeConnectionSecretToRef.")
 }

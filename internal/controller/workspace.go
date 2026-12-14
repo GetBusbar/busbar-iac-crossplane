@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -145,7 +144,7 @@ func normalizeConfigState(state *tfjson.StateV4, externalName string) (*tfjson.S
 	var attributes struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(state.GetAttributes(), &attributes); err != nil {
+	if err := tfjson.JSParser.Unmarshal(state.GetAttributes(), &attributes); err != nil {
 		return nil, err
 	}
 	if attributes.ID == "" {
@@ -164,7 +163,7 @@ func readState(path string) (*tfjson.StateV4, error) {
 	if err != nil {
 		return nil, err
 	}
-	return state, json.Unmarshal(data, state)
+	return state, tfjson.JSParser.Unmarshal(data, state)
 }
 
 func writeMainTF(dir string, producer *terraform.FileProducer) error {
@@ -175,7 +174,7 @@ func writeMainTF(dir string, producer *terraform.FileProducer) error {
 }
 
 func writeJSON(path string, value any) error {
-	data, err := json.Marshal(value)
+	data, err := tfjson.JSParser.Marshal(value)
 	if err != nil {
 		return err
 	}
