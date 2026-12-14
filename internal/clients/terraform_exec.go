@@ -2,10 +2,24 @@ package clients
 
 import (
 	"context"
+	"os"
+	osexec "os/exec"
 	"strings"
 
 	"k8s.io/utils/exec"
 )
+
+// RunTerraformInit preserves launch errors that k8s.io/utils/exec reduces to
+// ErrExecutableNotFound.
+func RunTerraformInit(ctx context.Context, dir, proxy string, args ...string) ([]byte, error) {
+	cmd := osexec.CommandContext(ctx, "terraform", args...) //nolint:gosec // fixed executable and internally generated arguments
+	cmd.Dir = dir
+	cmd.Env = os.Environ()
+	if proxy != "" {
+		cmd.Env = tenantEnvironment(cmd.Env, proxy)
+	}
+	return cmd.CombinedOutput()
+}
 
 // TerraformExecutor isolates namespace-owned Terraform processes.
 func TerraformExecutor(proxy string) exec.Interface {

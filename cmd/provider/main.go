@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -52,7 +53,13 @@ const (
 	tlsServerCertDirEnvVar  = "TLS_SERVER_CERTS_DIR"
 	certsDirEnvVar          = "CERTS_DIR"
 	tlsServerCertDir        = "/tls/server"
+	gracefulShutdownTimeout = 60 * time.Second
 )
+
+func setGracefulShutdown(options *ctrl.Options) {
+	// Leave time for connection Secret publication and unpublished key revocation.
+	options.GracefulShutdownTimeout = ptr.To(gracefulShutdownTimeout)
+}
 
 func main() {
 	kingpin.FatalIfError(run(ctrl.SetupSignalHandler(), os.Args[1:], ctrl.GetConfig, metrics.Registry), "")
@@ -65,7 +72,7 @@ func run(ctx context.Context, args []string, getConfig func() (*rest.Config, err
 	return runWithGate(ctx, args, getConfig, registry, new(gate.Gate[schema.GroupVersionKind]))
 }
 
-func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Config, error), registry prometheus.Registerer, crdGate xpcontroller.Gate) error { //nolint:gocyclo // linear start-up sequence
+func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Config, error), registry prometheus.Registerer, crdGate xpcontroller.Gate) error {
 	var (
 		app                     = kingpin.New(filepath.Base(os.Args[0]), "Terraform based Crossplane provider for busbar").DefaultEnvars()
 		debug                   = app.Flag("debug", "Run with debug logging.").Short('d').Bool()
@@ -131,7 +138,7 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 		*certsDir = crossplaneCertsDir(*certsDir, os.Getenv)
 	}
 
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	mgr, err := newProviderManager(cfg, &ctrl.Options{
 		LeaderElection:   *leaderElection,
 		LeaderElectionID: "crossplane-leader-election-provider-busbar",
 		Cache: cache.Options{
@@ -150,22 +157,61 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 				Port:    *webhookPort,
 			}),
 		LeaderElectionResourceLock: resourcelock.LeasesResourceLock,
-		LeaseDuration:              func() *time.Duration { d := 60 * time.Second; return &d }(),
-		RenewDeadline:              func() *time.Duration { d := 50 * time.Second; return &d }(),
+		LeaseDuration:              ptr.To(60 * time.Second),
+		RenewDeadline:              ptr.To(50 * time.Second),
 	})
 	if err != nil {
-		return errors.Wrap(err, "Cannot create controller manager")
+		return err
+	}
+	return startProvider(ctx, mgr, registry, log, crdGate, &providerOptions{
+		metricsBindAddress:       *metricsBindAddress,
+		pollStateMetricInterval:  *pollStateMetricInterval,
+		maxReconcileRate:         *maxReconcileRate,
+		pollInterval:             *pollInterval,
+		terraformVersion:         *terraformVersion,
+		providerSource:           *providerSource,
+		providerVersion:          *providerVersion,
+		startWebhooks:            *certsDir != "",
+		enableManagementPolicies: *enableManagementPolicies,
+		enableChangeLogs:         *enableChangeLogs,
+		changelogsSocketPath:     *changelogsSocketPath,
+	})
+}
+
+func newProviderManager(cfg *rest.Config, options *ctrl.Options) (manager.Manager, error) {
+	setGracefulShutdown(options)
+	mgr, err := ctrl.NewManager(cfg, *options)
+	if err != nil {
+		return nil, errors.Wrap(err, "Cannot create controller manager")
 	}
 	if err := apisCluster.AddToScheme(mgr.GetScheme()); err != nil {
-		return errors.Wrap(err, "Cannot add cluster-scoped busbar APIs to scheme")
+		return nil, errors.Wrap(err, "Cannot add cluster-scoped busbar APIs to scheme")
 	}
 	if err := apisNamespaced.AddToScheme(mgr.GetScheme()); err != nil {
-		return errors.Wrap(err, "Cannot add namespaced busbar APIs to scheme")
+		return nil, errors.Wrap(err, "Cannot add namespaced busbar APIs to scheme")
 	}
 	if err := apiextensionsv1.AddToScheme(mgr.GetScheme()); err != nil {
-		return errors.Wrap(err, "Cannot add api-extensions APIs to scheme")
+		return nil, errors.Wrap(err, "Cannot add api-extensions APIs to scheme")
 	}
 
+	return mgr, nil
+}
+
+type providerOptions struct {
+	metricsBindAddress       string
+	pollStateMetricInterval  time.Duration
+	maxReconcileRate         int
+	pollInterval             time.Duration
+	terraformVersion         string
+	providerSource           string
+	providerVersion          string
+	startWebhooks            bool
+	enableManagementPolicies bool
+	enableChangeLogs         bool
+	changelogsSocketPath     string
+}
+
+func startProvider(ctx context.Context, mgr manager.Manager, registry prometheus.Registerer, log logging.Logger, crdGate xpcontroller.Gate, options *providerOptions) error {
 	metricRecorder := managed.NewMRMetricRecorder()
 	stateMetrics := statemetrics.NewMRStateMetrics()
 
@@ -176,10 +222,10 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 		return errors.Wrap(err, "Cannot register managed resource state metrics")
 	}
 
-	metricOptions := recorderOptions(*metricsBindAddress, *pollStateMetricInterval, metricRecorder, stateMetrics)
+	metricOptions := recorderOptions(options.metricsBindAddress, options.pollStateMetricInterval, metricRecorder, stateMetrics)
 
 	// --max-reconcile-rate is a process-wide cap, so both scopes share one limiter.
-	globalRateLimiter := ratelimiter.NewGlobal(*maxReconcileRate)
+	globalRateLimiter := ratelimiter.NewGlobal(options.maxReconcileRate)
 
 	proxyCtx, stopProxy := newProxyContext(ctx)
 	defer stopProxy()
@@ -187,40 +233,40 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 	if err != nil {
 		return errors.Wrap(err, "Cannot start namespaced egress proxy")
 	}
-	setupFn := clients.TerraformSetupBuilder(*terraformVersion, *providerSource, *providerVersion, mgr.GetAPIReader(), proxy, *enableManagementPolicies)
+	setupFn := clients.TerraformSetupBuilder(options.terraformVersion, options.providerSource, options.providerVersion, mgr.GetAPIReader(), proxy, options.enableManagementPolicies)
 	newOptions := func(provider *ujconfig.Provider) tjcontroller.Options {
 		flags := &feature.Flags{}
 		return tjcontroller.Options{
 			Options: xpcontroller.Options{
 				Logger:                  log,
 				GlobalRateLimiter:       globalRateLimiter,
-				PollInterval:            *pollInterval,
-				MaxConcurrentReconciles: *maxReconcileRate,
+				PollInterval:            options.pollInterval,
+				MaxConcurrentReconciles: options.maxReconcileRate,
 				Features:                flags,
 				MetricOptions:           metricOptions,
 			},
 			Provider:      provider,
 			SetupFn:       setupFn,
-			StartWebhooks: *certsDir != "",
+			StartWebhooks: options.startWebhooks,
 		}
 	}
 	clusterOpts := newOptions(config.GetProvider())
 	namespacedOpts := newOptions(config.GetProviderNamespaced())
 
-	if *enableManagementPolicies {
+	if options.enableManagementPolicies {
 		clusterOpts.Features.Enable(features.EnableBetaManagementPolicies)
 		namespacedOpts.Features.Enable(features.EnableBetaManagementPolicies)
 		log.Info("Beta feature enabled", "flag", features.EnableBetaManagementPolicies)
 	}
 
-	if *enableChangeLogs {
+	if options.enableChangeLogs {
 		clusterOpts.Features.Enable(feature.EnableAlphaChangeLogs)
 		namespacedOpts.Features.Enable(feature.EnableAlphaChangeLogs)
 		log.Info("Alpha feature enabled", "flag", feature.EnableAlphaChangeLogs)
 
-		conn, err := grpc.NewClient("unix://"+*changelogsSocketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		conn, err := grpc.NewClient("unix://"+options.changelogsSocketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
-			return errors.Wrapf(err, "failed to create change logs client connection at %s", *changelogsSocketPath)
+			return errors.Wrapf(err, "failed to create change logs client connection at %s", options.changelogsSocketPath)
 		}
 		defer conn.Close() //nolint:errcheck // nothing to report once the provider is stopping
 
@@ -233,6 +279,13 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 		namespacedOpts.ChangeLogOptions = &clo
 	}
 
+	if err := setupProviderControllers(ctx, mgr, log, crdGate, &clusterOpts, &namespacedOpts); err != nil {
+		return err
+	}
+	return errors.Wrap(mgr.Start(ctx), "Cannot start controller manager")
+}
+
+func setupProviderControllers(ctx context.Context, mgr manager.Manager, log logging.Logger, crdGate xpcontroller.Gate, clusterOpts, namespacedOpts *tjcontroller.Options) error {
 	canSafeStart, err := canWatchCRD(ctx, mgr)
 	if err != nil {
 		return errors.Wrap(err, "SafeStart precheck failed")
@@ -247,23 +300,23 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 		}); err != nil {
 			return errors.Wrap(err, "Cannot setup CRD gate")
 		}
-		if err := controllerCluster.SetupGated(mgr, clusterOpts); err != nil {
+		if err := controllerCluster.SetupGated(mgr, *clusterOpts); err != nil {
 			return errors.Wrap(err, "Cannot setup cluster-scoped busbar controllers")
 		}
-		if err := controllerNamespaced.SetupGated(mgr, namespacedOpts); err != nil {
+		if err := controllerNamespaced.SetupGated(mgr, *namespacedOpts); err != nil {
 			return errors.Wrap(err, "Cannot setup namespaced busbar controllers")
 		}
 	} else {
 		log.Info("Provider has missing RBAC permissions for watching CRDs, controller SafeStart capability will be disabled")
-		if err := controllerCluster.Setup(mgr, clusterOpts); err != nil {
+		if err := controllerCluster.Setup(mgr, *clusterOpts); err != nil {
 			return errors.Wrap(err, "Cannot setup cluster-scoped busbar controllers")
 		}
-		if err := controllerNamespaced.Setup(mgr, namespacedOpts); err != nil {
+		if err := controllerNamespaced.Setup(mgr, *namespacedOpts); err != nil {
 			return errors.Wrap(err, "Cannot setup namespaced busbar controllers")
 		}
 	}
 
-	return errors.Wrap(mgr.Start(ctx), "Cannot start controller manager")
+	return nil
 }
 
 func canWatchCRD(ctx context.Context, mgr manager.Manager) (bool, error) {

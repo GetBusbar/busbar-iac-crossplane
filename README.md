@@ -110,10 +110,17 @@ VirtualKey created with `issueAwsCredential: true` reports a nonempty
 with `issue: sigv4` in the same provider block of the existing manifest and
 apply it in place. The existing key and its connection Secret are preserved.
 
-If a provider pod receives `SIGKILL` after minting a VirtualKey and before
-publishing its connection Secret, a pod without durable workspace storage can
-leave an orphaned key. Inspect `GET /api/v1/admin/keys` and clean up or import
-any orphaned key before retrying creation.
+Set `terminationGracePeriodSeconds` to at least 60 in the provider's
+DeploymentRuntimeConfig pod template to match the manager's graceful shutdown
+timeout. On `SIGTERM`, this gives the manager time to finish connection Secret
+publication and revoke an unpublished VirtualKey if publication fails.
+
+`SIGKILL` or a `SIGTERM` followed by forced shutdown can interrupt
+`terraform apply` or rollback, leaving an orphaned key if the workspace is
+lost. Before retrying an interrupted create, inspect
+`GET /api/v1/admin/keys` and verify whether the key was minted. Revoke any
+unpublished key on the gateway before clearing the managed resource's
+`crossplane.io/external-create-pending` annotation to allow a retry.
 
 To adopt an existing Config singleton, set the
 `crossplane.io/external-name: config` annotation explicitly. A new Config

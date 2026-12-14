@@ -627,6 +627,48 @@ func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.
 	}
 }
 
+func TestHookDeleteWithManagementPoliciesDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		policy              xpv1.DeletionPolicy
+		enabled, wantDelete bool
+	}{
+		{"legacy delete", xpv1.DeletionDelete, false, true},
+		{"legacy orphan", xpv1.DeletionOrphan, false, false},
+		{"observe only", xpv1.DeletionDelete, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &cluster.Hook{ObjectMeta: metav1.ObjectMeta{UID: uuid.NewUUID()}}
+			obj.SetDeletionPolicy(tc.policy)
+			stored := xpv1.ManagementPolicies{xpv1.ManagementActionObserve}
+			obj.SetManagementPolicies(stored)
+			meta.SetExternalName(obj, recordedID)
+			dir := workspaceDir(obj)
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSON(filepath.Join(dir, stateFilename), fixtureState(`{"name":"recorded-id"}`)); err != nil {
+				t.Fatal(err)
+			}
+			deleted := false
+			external := &externalClient{managementPoliciesEnabled: tc.enabled, ExternalClient: managed.ExternalClientFns{
+				DeleteFn: func(context.Context, xpresource.Managed) (managed.ExternalDelete, error) {
+					deleted = true
+					return managed.ExternalDelete{}, nil
+				},
+			}}
+			_, err := external.Delete(t.Context(), obj)
+			if (err == nil) != tc.wantDelete || deleted != tc.wantDelete {
+				t.Fatalf("Delete called = %t, error = %v, want deletion = %t", deleted, err, tc.wantDelete)
+			}
+			if !slices.Equal(obj.GetManagementPolicies(), stored) {
+				t.Fatalf("stored policies changed: %v", obj.GetManagementPolicies())
+			}
+		})
+	}
+}
+
 func assertPreventDestroy(t *testing.T, tr resource.Terraformed, want bool) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(workspaceDir(tr), mainFilename))
@@ -826,13 +868,96 @@ func TestWorkspaceReconstructsLegacySigV4Credentials(t *testing.T) {
 		store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
 		t.Cleanup(func() { _ = store.Remove(obj) })
 		secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{
-			"attribute.aws_access_key_id":     []byte("legacy-public"),
-			"attribute.aws_secret_access_key": []byte("legacy-secret"),
+			"attribute." + legacyAWSAccessKey: []byte("legacy-public"),
+			"attribute." + legacyAWSSecretKey: []byte("legacy-secret"),
 		}}
 		attrs := workspaceAttributes(t, prepareWorkspaceFixture(t, store, obj, secrets))
-		if attrs["issued_public_id"] != "legacy-public" || attrs["issued_secret"] != "legacy-secret" || attrs["issue"] != "sigv4" {
+		if attrs[issuedPublicID] != "legacy-public" || attrs[issuedSecret] != "legacy-secret" || attrs["issue"] != "sigv4" {
 			t.Fatalf("legacy SigV4 credentials were not reconstructed for %T", obj)
 		}
+	}
+}
+
+func TestWorkspaceRecoversLegacySigV4SecretWithPublicIDInStatus(t *testing.T) {
+	ref := xpv1.SecretReference{Name: "partial-connection", Namespace: "partial-team"}
+	publicID := "AKIAEXAMPLE"
+	const secret = "partial-legacy-secret"
+	obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "partial-key", UID: uuid.NewUUID()}}
+	obj.Status.AtProvider.IssuedPublicID = &publicID
+	obj.SetWriteConnectionSecretToReference(&ref)
+	meta.SetExternalName(obj, recordedID)
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	t.Cleanup(func() { _ = store.Remove(obj) })
+	secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{
+		"attribute." + legacyAWSSecretKey: []byte(secret),
+	}}
+	attrs := workspaceAttributes(t, prepareWorkspaceFixture(t, store, obj, secrets))
+	if attrs[issuedPublicID] != publicID || attrs[issuedSecret] != secret || attrs["issue"] != "sigv4" {
+		t.Fatal("partial SigV4 migration did not preserve the credentials and issue mode")
+	}
+	if _, exists := attrs[legacyAWSSecretKey]; exists {
+		t.Fatal("reconstructed state retained the legacy key")
+	}
+}
+
+func TestWorkspaceMarksSensitiveInputWithoutAppliedDigest(t *testing.T) {
+	const inputKey = "current"
+	const desired = `{"rotated":true}`
+	ref := xpv1.SecretReference{Name: "upgrade-input", Namespace: "upgrade-team"}
+	clusterRef := &xpv1.SecretKeySelector{SecretReference: ref, Key: inputKey}
+	localRef := &xpv1.LocalSecretKeySelector{LocalSecretReference: xpv1.LocalSecretReference{Name: ref.Name}, Key: inputKey}
+	clusterConfig, localConfig := &cluster.Config{}, &namespaced.Config{}
+	clusterHook, localHook := &cluster.Hook{}, &namespaced.Hook{}
+	clusterConfig.Spec.ForProvider.DocumentSecretRef = clusterRef
+	localConfig.Spec.ForProvider.DocumentSecretRef = localRef
+	clusterHook.Spec.ForProvider.SettingsSecretRef = clusterRef
+	localHook.Spec.ForProvider.SettingsSecretRef = localRef
+	localConfig.SetNamespace(ref.Namespace)
+	localHook.SetNamespace(ref.Namespace)
+	for _, tc := range []struct {
+		name     string
+		obj      resource.Terraformed
+		provider *ujconfig.Provider
+	}{
+		{"cluster config", clusterConfig, config.GetProvider()},
+		{"namespaced config", localConfig, config.GetProviderNamespaced()},
+		{"cluster hook", clusterHook, config.GetProvider()},
+		{"namespaced hook", localHook, config.GetProviderNamespaced()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.obj.GetTerraformResourceType()
+			externalName := configExternalName
+			if kind == hookKind {
+				externalName = recordedID
+			}
+			tc.obj.SetName(externalName)
+			tc.obj.SetUID(uuid.NewUUID())
+			meta.SetExternalName(tc.obj, externalName)
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(tc.obj) })
+			secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(desired)}}
+			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+			cfg := tc.provider.Resources[kind]
+			dir, err := store.prepare(t.Context(), secrets, tc.obj, setup, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attribute := sensitiveInputAttribute(kind)
+			if got := workspaceAttributes(t, dir)[attribute]; got != sensitiveRotationSentinel(desired) {
+				t.Fatal("reconstructed state did not mark the unverified input as drifted")
+			}
+			if err := store.Remove(tc.obj); err != nil {
+				t.Fatal(err)
+			}
+			meta.AddAnnotations(tc.obj, map[string]string{appliedSensitiveDigestAnnotation: sensitiveDigest(desired)})
+			dir, err = store.prepare(t.Context(), secrets, tc.obj, setup, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := workspaceAttributes(t, dir)[attribute]; got != desired {
+				t.Fatal("reconstructed state did not preserve the verified input")
+			}
+		})
 	}
 }
 
@@ -963,21 +1088,40 @@ func TestWorkspaceForProviderZeroValuesOverrideInitProvider(t *testing.T) {
 func TestTerraformInitDiagnostic(t *testing.T) {
 	const token = "init-fixture-secret"
 	const path = "/private/fixture-mirror"
-	executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
-		func(_ string, args ...string) kexec.Cmd {
-			if len(args) == 0 || args[0] != "init" {
-				t.Fatalf("unexpected Terraform arguments: %v", args)
-			}
-			return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{
-				func() ([]byte, []byte, error) {
-					return []byte("provider was not found in any of the search locations: " + path + " " + token), nil, exectest.FakeExitError{Status: 1}
-				},
-			}}
-		},
-	}}
-	err := initialize(t.Context(), executor, t.TempDir(), "fixture-version")
+	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if len(args) == 0 || args[0] != "init" {
+			t.Fatalf("unexpected Terraform arguments: %v", args)
+		}
+		output := "provider was not found in any of the search locations: " + path + " " + token
+		return []byte(output), exectest.FakeExitError{Status: 1}
+	}
+	err := initialize(t.Context(), run, t.TempDir(), "fixture-version")
 	if err == nil || !strings.Contains(err.Error(), "provider plugin or filesystem mirror") ||
 		strings.Contains(err.Error(), token) || strings.Contains(err.Error(), path) {
 		t.Fatalf("unexpected init diagnostic: %v", err)
+	}
+}
+
+func TestTerraformInitLaunchDiagnostic(t *testing.T) {
+	const path = "/private/init-launch-fixture"
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"missing binary", kexec.ErrExecutableNotFound, "terraform executable not found"},
+		{"missing path", &os.PathError{Op: "fork/exec", Path: path, Err: os.ErrNotExist}, "terraform executable not found"},
+		{"permission denied", &os.PathError{Op: "fork/exec", Path: path, Err: os.ErrPermission}, "terraform executable permission denied"},
+		{"timeout", context.DeadlineExceeded, "terraform init timed out"},
+		{"cancellation", context.Canceled, "terraform init canceled"},
+		{"unknown launch error", errors.New(path), "could not launch terraform executable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(context.Context, string, ...string) ([]byte, error) { return nil, tc.err }
+			err := initialize(t.Context(), run, t.TempDir(), "fixture-version")
+			if err == nil || !strings.HasSuffix(err.Error(), tc.want) || strings.Contains(err.Error(), path) {
+				t.Fatalf("unexpected init launch diagnostic: %v", err)
+			}
+		})
 	}
 }

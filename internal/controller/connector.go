@@ -37,6 +37,11 @@ const (
 	terraformImport                  = "import"
 	terraformApply                   = "apply"
 	terraformNoLock                  = "-lock=false"
+	publishTimeout                   = 15 * time.Second
+	revokeTimeout                    = 30 * time.Second
+
+	// UnpublishedKeyRollbackBudget covers publication and revocation in sequence.
+	UnpublishedKeyRollbackBudget = publishTimeout + revokeTimeout
 )
 
 func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.SetupFn, cfg *config.Resource, opts ...upjet.Option) managed.ExternalConnector {
@@ -78,14 +83,26 @@ type externalClient struct {
 	managementPoliciesEnabled bool
 }
 
-// Use legacy policies for resources that were paused before the feature was disabled.
+// Use legacy deletion semantics when the management policies feature is disabled.
 func useEffectiveManagementPolicies(mg xpresource.Managed, enabled bool) func() {
-	original := mg.GetManagementPolicies()
-	if enabled || len(original) != 0 {
+	if enabled {
 		return func() {}
 	}
-	mg.SetManagementPolicies(xpv1.ManagementPolicies{xpv1.ManagementActionAll})
+	original := mg.GetManagementPolicies()
+	effective := xpv1.ManagementPolicies{xpv1.ManagementActionAll}
+	if isLegacyOrphan(mg) {
+		effective = xpv1.ManagementPolicies{
+			xpv1.ManagementActionObserve, xpv1.ManagementActionCreate,
+			xpv1.ManagementActionUpdate, xpv1.ManagementActionLateInitialize,
+		}
+	}
+	mg.SetManagementPolicies(effective)
 	return func() { mg.SetManagementPolicies(original) }
+}
+
+func isLegacyOrphan(mg xpresource.Managed) bool {
+	legacy, ok := mg.(xpresource.LegacyManaged)
+	return ok && legacy.GetDeletionPolicy() == xpv1.DeletionOrphan
 }
 
 func isReadOrDeleteOnly(mg xpresource.Managed) bool {
@@ -268,7 +285,7 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 }
 
 func (e *externalClient) publishMintedCredentials(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret, details managed.ConnectionDetails) error {
-	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
 	defer cancel()
 	err := e.persistConnectionSecret(publishCtx, reserved, details)
 	if !apierrors.IsConflict(err) {
@@ -297,7 +314,7 @@ func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *
 }
 
 func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, persistErr error) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	if err := e.destroyUnpublishedKey(cleanupCtx, mg); err != nil {
 		return fmt.Errorf("persist VirtualKey connection Secret: %w; revocation failed (manual cleanup may be required): %w", persistErr, err)
@@ -408,7 +425,8 @@ func (e *externalClient) recordAppliedSensitiveDigest(ctx context.Context, mg xp
 func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
 	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
 	policies := mg.GetManagementPolicies()
-	if isReadOrDeleteOnly(mg) && !slices.Contains(policies, xpv1.ManagementActionDelete) {
+	if (!e.managementPoliciesEnabled && isLegacyOrphan(mg)) ||
+		(isReadOrDeleteOnly(mg) && !slices.Contains(policies, xpv1.ManagementActionDelete)) {
 		return managed.ExternalDelete{}, errors.New("management policies do not permit deletion")
 	}
 	if meta.GetExternalName(mg) == "" {
