@@ -292,3 +292,18 @@ func TestRunWithoutCRDWatchSetsUpControllersBeforeStart(t *testing.T) {
 		return run(shortContext(t), args, server.config, prometheus.NewRegistry())
 	})
 }
+
+func TestProxyContextSurvivesManagerCancellation(t *testing.T) {
+	managerCtx, stopManager := context.WithCancel(t.Context())
+	defer stopManager()
+	proxyCtx, stopProxy := newProxyContext(managerCtx)
+	defer stopProxy()
+	stopManager()
+	if err := proxyCtx.Err(); err != nil {
+		t.Fatalf("proxy stopped with manager context: %v", err)
+	}
+	stopProxy()
+	if !errors.Is(proxyCtx.Err(), context.Canceled) {
+		t.Fatalf("proxy context after explicit shutdown: %v", proxyCtx.Err())
+	}
+}

@@ -2,9 +2,11 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -31,9 +33,10 @@ import (
 )
 
 const (
-	terraformImport = "import"
-	terraformApply  = "apply"
-	terraformNoLock = "-lock=false"
+	appliedSensitiveDigestAnnotation = "busbar.crossplane.io/applied-sensitive-sha256"
+	terraformImport                  = "import"
+	terraformApply                   = "apply"
+	terraformNoLock                  = "-lock=false"
 )
 
 func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.SetupFn, cfg *config.Resource, opts ...upjet.Option) managed.ExternalConnector {
@@ -252,13 +255,33 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 		return managed.ExternalCreation{}, err
 	}
 	creation, err := e.ExternalClient.Create(ctx, mg)
-	if err != nil || reserved == nil {
+	if err != nil {
 		return creation, err
 	}
-	if err := e.persistConnectionSecret(ctx, reserved, creation.ConnectionDetails); err != nil {
+	if reserved == nil {
+		return creation, e.recordAppliedSensitiveDigest(ctx, mg)
+	}
+	if err := e.publishMintedCredentials(ctx, mg, reserved, creation.ConnectionDetails); err != nil {
 		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, err)
 	}
 	return creation, nil
+}
+
+func (e *externalClient) publishMintedCredentials(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret, details managed.ConnectionDetails) error {
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	err := e.persistConnectionSecret(publishCtx, reserved, details)
+	if !apierrors.IsConflict(err) {
+		return err
+	}
+	fresh := &corev1.Secret{}
+	if err := e.kube.Get(publishCtx, client.ObjectKeyFromObject(reserved), fresh); err != nil {
+		return fmt.Errorf("read reserved connection Secret after conflict: %w", err)
+	}
+	if !metav1.IsControlledBy(fresh, mg) || len(fresh.Data) != 0 || fresh.UID != reserved.UID {
+		return errors.New("connection Secret reservation changed before publication")
+	}
+	return e.persistConnectionSecret(publishCtx, fresh, details)
 }
 
 func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *corev1.Secret, details managed.ConnectionDetails) error {
@@ -307,7 +330,79 @@ func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (man
 	if err := requireConnectionSecret(mg); err != nil {
 		return managed.ExternalUpdate{}, err
 	}
-	return e.ExternalClient.Update(ctx, mg)
+	update, err := e.ExternalClient.Update(ctx, mg)
+	if err != nil {
+		return update, err
+	}
+	return update, e.recordAppliedSensitiveDigest(ctx, mg)
+}
+
+func sensitiveInputAttribute(kind string) string {
+	switch kind {
+	case configKind:
+		return documentAttribute
+	case hookKind:
+		return settingsAttribute
+	default:
+		return ""
+	}
+}
+
+func sensitiveDigest(value string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+var unescapeTerraformLiteral = strings.NewReplacer("$${", "${", "%%{", "%{")
+
+func workspaceSensitiveDigest(mg xpresource.Managed) (string, error) {
+	tr, ok := mg.(resource.Terraformed)
+	if !ok {
+		return "", nil
+	}
+	kind := tr.GetTerraformResourceType()
+	attribute := sensitiveInputAttribute(kind)
+	if attribute == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(filepath.Join(workspaceDir(tr), mainFilename)) //nolint:gosec // path is inside the managed resource's UID workspace
+	if err != nil {
+		return "", err
+	}
+	var main struct {
+		Resource map[string]map[string]map[string]any `json:"resource"`
+	}
+	if err := json.Unmarshal(raw, &main); err != nil {
+		return "", errors.New("cannot decode Terraform workspace configuration")
+	}
+	value, ok := main.Resource[kind][terraformLabel(mg.GetName())][attribute].(string)
+	if !ok {
+		return "", nil
+	}
+	// Hash the exact input passed to Terraform, even if its Secret has
+	// changed again since this workspace was prepared.
+	return sensitiveDigest(unescapeTerraformLiteral.Replace(value)), nil
+}
+
+func (e *externalClient) recordAppliedSensitiveDigest(ctx context.Context, mg xpresource.Managed) error {
+	digest, err := workspaceSensitiveDigest(mg)
+	if err != nil {
+		return fmt.Errorf("read applied sensitive input: %w", err)
+	}
+	if digest == "" || mg.GetAnnotations()[appliedSensitiveDigestAnnotation] == digest {
+		return nil
+	}
+	annotations := map[string]string{appliedSensitiveDigestAnnotation: digest}
+	if e.kube != nil {
+		updated := mg.DeepCopyObject().(xpresource.Managed)
+		meta.AddAnnotations(updated, annotations)
+		patch := client.MergeFromWithOptions(mg, client.MergeFromWithOptimisticLock{})
+		if err := e.kube.Patch(ctx, updated, patch); err != nil {
+			return fmt.Errorf("record applied sensitive input: %w", err)
+		}
+		mg.SetResourceVersion(updated.GetResourceVersion())
+	}
+	meta.AddAnnotations(mg, annotations)
+	return nil
 }
 
 func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {

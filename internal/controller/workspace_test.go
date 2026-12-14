@@ -41,7 +41,11 @@ import (
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
-const testProviderSource = "getbusbar/busbar"
+const (
+	testProviderSource = "getbusbar/busbar"
+	testCredential     = "credential"
+	testMinted         = "minted"
+)
 
 func TestTerraformLiteralRoundTrip(t *testing.T) {
 	for _, literal := range []string{
@@ -339,7 +343,7 @@ func TestVirtualKeyReservesConnectionSecretBeforeMint(t *testing.T) {
 						if !metav1.IsControlledBy(current, mg) || current.Type != xpresource.SecretTypeConnection || len(current.Data) != 0 {
 							t.Fatalf("invalid reservation: %#v", current)
 						}
-						return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{"credential": []byte("minted")}}, nil
+						return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{testCredential: []byte(testMinted)}}, nil
 					},
 				}}
 				ctx := t.Context()
@@ -354,7 +358,7 @@ func TestVirtualKeyReservesConnectionSecretBeforeMint(t *testing.T) {
 					t.Fatalf("valid destination failed to mint: %v, %d calls", err, mints)
 				}
 				current := &corev1.Secret{}
-				if err := kube.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil || string(current.Data["credential"]) != "minted" {
+				if err := kube.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil || string(current.Data[testCredential]) != testMinted {
 					t.Fatalf("credential was not stored before Create returned: %v", err)
 				}
 				if published, err := publish(ctx, kube, got.ConnectionDetails); err != nil || published {
@@ -645,18 +649,20 @@ func assertPreventDestroy(t *testing.T, tr resource.Terraformed, want bool) {
 	}
 }
 
-func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
+func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 	writeErr := errors.New("connection Secret write failed")
 	revokeErr := errors.New("gateway failed to revoke key")
 	for _, tc := range []struct {
-		name       string
-		cleanupErr error
-		stateID    string
-		message    string
+		name         string
+		cleanupErr   error
+		stateID      string
+		message      string
+		conflictOnce bool
 	}{
-		{"revoked", nil, recordedID, "newly minted key revoked"},
-		{"revocation failed", revokeErr, recordedID, "manual cleanup may be required"},
-		{"foreign state", nil, "other-key", "does not match the newly minted key"},
+		{"revoked", nil, recordedID, "newly minted key revoked", false},
+		{"revocation failed", revokeErr, recordedID, "manual cleanup may be required", false},
+		{"foreign state", nil, "other-key", "does not match the newly minted key", false},
+		{"published after conflict", nil, recordedID, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -665,12 +671,34 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 			}
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app", UID: uuid.NewUUID()}}
 			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+			attempts := 0
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
-				Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, opts ...client.PatchOption) error {
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) != 0 {
 						return nil
 					}
-					return writeErr
+					if ctx.Err() != nil {
+						t.Fatalf("publication inherited canceled context: %v", ctx.Err())
+					}
+					if _, bounded := ctx.Deadline(); !bounded {
+						t.Fatal("publication has no deadline")
+					}
+					attempts++
+					if !tc.conflictOnce {
+						return writeErr
+					}
+					if attempts == 1 {
+						// Advance the stored resourceVersion to cause an optimistic-lock conflict.
+						current := &corev1.Secret{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+							t.Fatal(err)
+						}
+						meta.AddAnnotations(current, map[string]string{"fixture": "concurrent-write"})
+						if err := c.Update(ctx, current); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return c.Patch(ctx, obj, patch, opts...)
 				},
 			}).Build()
 			ctx, cancel := context.WithCancel(t.Context())
@@ -702,7 +730,7 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 					}
 					meta.SetExternalName(mg, recordedID)
 					cancel()
-					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{"credential": []byte("minted")}}, nil
+					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{testCredential: []byte(testMinted)}}, nil
 				},
 				DeleteFn: func(cleanupCtx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
 					if cleanupCtx.Err() != nil || meta.GetExternalName(mg) != recordedID {
@@ -715,6 +743,18 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 				},
 			}}
 			got, err := external.Create(ctx, obj)
+			if tc.conflictOnce {
+				if err != nil || attempts != 2 || executor.CommandCalls != 0 {
+					t.Fatalf("publication after conflict: %v (%d attempts, %d revocations)", err, attempts, executor.CommandCalls)
+				}
+				secret := &corev1.Secret{}
+				ref := obj.GetWriteConnectionSecretToReference()
+				if err := kube.Get(t.Context(), client.ObjectKey{Namespace: obj.GetNamespace(), Name: ref.Name}, secret); err != nil ||
+					string(secret.Data[testCredential]) != testMinted || secret.Annotations["fixture"] != "concurrent-write" {
+					t.Fatalf("credential or concurrent metadata was lost: %v", err)
+				}
+				return
+			}
 			wantCalls := 1
 			if tc.stateID != recordedID {
 				wantCalls = 0
@@ -727,5 +767,218 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 				t.Fatal("rollback marked the managed resource for deletion")
 			}
 		})
+	}
+}
+
+type workspaceSecretFixture struct {
+	nopSecretClient
+	ref  xpv1.SecretReference
+	data map[string][]byte
+}
+
+func (s workspaceSecretFixture) GetSecretData(_ context.Context, ref *xpv1.SecretReference) (map[string][]byte, error) {
+	if *ref != s.ref {
+		return nil, errors.New("unexpected connection Secret reference")
+	}
+	return s.data, nil
+}
+
+func (s workspaceSecretFixture) GetSecretValue(_ context.Context, sel xpv1.SecretKeySelector) ([]byte, error) {
+	if sel.SecretReference != s.ref {
+		return nil, errors.New("unexpected sensitive input Secret reference")
+	}
+	return s.data[sel.Key], nil
+}
+
+func prepareWorkspaceFixture(t *testing.T, store *WorkspaceStore, obj resource.Terraformed, secrets resource.SecretClient) string {
+	t.Helper()
+	cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
+	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+	dir, err := store.prepare(t.Context(), secrets, obj, setup, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func workspaceAttributes(t *testing.T, dir string) map[string]any {
+	t.Helper()
+	state, err := readState(filepath.Join(dir, stateFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attrs map[string]any
+	if err := json.Unmarshal(state.GetAttributes(), &attrs); err != nil {
+		t.Fatal(err)
+	}
+	return attrs
+}
+
+func TestWorkspaceReconstructsLegacySigV4Credentials(t *testing.T) {
+	ref := xpv1.SecretReference{Name: "legacy-connection", Namespace: "legacy-team"}
+	legacyCluster := &cluster.VirtualKey{}
+	legacyCluster.SetWriteConnectionSecretToReference(&ref)
+	legacyLocal := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace}}
+	legacyLocal.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: ref.Name})
+	for _, obj := range []resource.Terraformed{legacyCluster, legacyLocal} {
+		obj.SetName("legacy-key")
+		obj.SetUID(uuid.NewUUID())
+		meta.SetExternalName(obj, recordedID)
+		store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+		t.Cleanup(func() { _ = store.Remove(obj) })
+		secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{
+			"attribute.aws_access_key_id":     []byte("legacy-public"),
+			"attribute.aws_secret_access_key": []byte("legacy-secret"),
+		}}
+		attrs := workspaceAttributes(t, prepareWorkspaceFixture(t, store, obj, secrets))
+		if attrs["issued_public_id"] != "legacy-public" || attrs["issued_secret"] != "legacy-secret" || attrs["issue"] != "sigv4" {
+			t.Fatalf("legacy SigV4 credentials were not reconstructed for %T", obj)
+		}
+	}
+}
+
+func TestWorkspacePreservesPendingSensitiveRotation(t *testing.T) {
+	ref := xpv1.SecretReference{Name: "sensitive-input", Namespace: "rotation-team"}
+	const inputKey = "value"
+	configObj := &cluster.Config{}
+	configObj.Spec.ForProvider.DocumentSecretRef = &xpv1.SecretKeySelector{SecretReference: ref, Key: inputKey}
+	hookObj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace}}
+	hookObj.Spec.ForProvider.SettingsSecretRef = &xpv1.LocalSecretKeySelector{
+		LocalSecretReference: xpv1.LocalSecretReference{Name: ref.Name}, Key: inputKey,
+	}
+
+	for _, tc := range []struct {
+		obj                     resource.Terraformed
+		attribute, externalName string
+	}{
+		{configObj, documentAttribute, configExternalName},
+		{hookObj, settingsAttribute, "rotating-hook"},
+	} {
+		t.Run(tc.attribute, func(t *testing.T) {
+			obj := tc.obj
+			obj.SetName("rotation")
+			obj.SetUID(uuid.NewUUID())
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{cluster.AddToScheme, namespaced.AddToScheme} {
+				if err := add(scheme); err != nil {
+					t.Fatal(err)
+				}
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+			if err := kube.Create(t.Context(), obj); err != nil {
+				t.Fatal(err)
+			}
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			const oldValue = `{"old":"$${v} %%{literal}"}`
+			const newValue = "{}"
+			secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(oldValue)}}
+			prepareWorkspaceFixture(t, store, obj, secrets)
+			external := &externalClient{kube: kube, ExternalClient: managed.ExternalClientFns{
+				CreateFn: func(context.Context, xpresource.Managed) (managed.ExternalCreation, error) {
+					return managed.ExternalCreation{}, nil
+				},
+				UpdateFn: func(context.Context, xpresource.Managed) (managed.ExternalUpdate, error) {
+					return managed.ExternalUpdate{}, nil
+				},
+			}}
+			if _, err := external.Create(t.Context(), obj); err != nil {
+				t.Fatal(err)
+			}
+			fresh := obj.DeepCopyObject().(resource.Terraformed)
+			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(obj), fresh); err != nil {
+				t.Fatal(err)
+			}
+			if got := fresh.GetAnnotations()[appliedSensitiveDigestAnnotation]; got != sensitiveDigest(oldValue) ||
+				obj.GetAnnotations()[appliedSensitiveDigestAnnotation] != got {
+				t.Fatal("creation did not record the digest of the applied input")
+			}
+			if err := store.Remove(obj); err != nil {
+				t.Fatal(err)
+			}
+			meta.SetExternalName(fresh, tc.externalName)
+			secrets.data[inputKey] = []byte(newValue)
+			dir := prepareWorkspaceFixture(t, store, fresh, secrets)
+			if value, ok := workspaceAttributes(t, dir)[tc.attribute].(string); !ok || value == newValue {
+				t.Fatal("reconstructed state concealed the pending Secret rotation")
+			}
+			if _, err := external.Update(t.Context(), fresh); err != nil {
+				t.Fatal(err)
+			}
+			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(obj), fresh); err != nil {
+				t.Fatal(err)
+			}
+			if fresh.GetAnnotations()[appliedSensitiveDigestAnnotation] != sensitiveDigest(newValue) {
+				t.Fatal("update did not persist the rotated input digest")
+			}
+		})
+	}
+}
+
+func TestWorkspaceForProviderZeroValuesOverrideInitProvider(t *testing.T) {
+	yes, no := true, false
+	zero, ten := float64(0), float64(10)
+	key := &cluster.VirtualKey{}
+	key.Spec.ForProvider.Enabled = &no
+	key.Spec.InitProvider.Enabled = &yes
+	hook := &namespaced.Hook{}
+	hook.Spec.ForProvider.Global = &no
+	hook.Spec.ForProvider.Priority = &zero
+	hook.Spec.InitProvider.Global = &yes
+	hook.Spec.InitProvider.Priority = &ten
+	flags := &feature.Flags{}
+	flags.Enable(feature.EnableBetaManagementPolicies)
+	store := NewWorkspaceStore(logging.NewNopLogger(), flags)
+	for _, tc := range []struct {
+		obj  resource.Terraformed
+		want map[string]any
+	}{
+		{key, map[string]any{"enabled": false}},
+		{hook, map[string]any{"global": false, "priority": float64(0)}},
+	} {
+		tc.obj.SetName("explicit-zero")
+		tc.obj.SetUID(uuid.NewUUID())
+		t.Cleanup(func() { _ = store.Remove(tc.obj) })
+		dir := prepareWorkspaceFixture(t, store, tc.obj, nopSecretClient{})
+		data, err := os.ReadFile(filepath.Join(dir, mainFilename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var main struct {
+			Resource map[string]map[string]map[string]any `json:"resource"`
+		}
+		if err := json.Unmarshal(data, &main); err != nil {
+			t.Fatal(err)
+		}
+		for attr, want := range tc.want {
+			if got := main.Resource[tc.obj.GetTerraformResourceType()][tc.obj.GetName()][attr]; got != want {
+				t.Errorf("%T %s = %#v, want %#v", tc.obj, attr, got, want)
+			}
+		}
+	}
+	if !*key.Spec.InitProvider.Enabled || !*hook.Spec.InitProvider.Global || *hook.Spec.InitProvider.Priority != ten {
+		t.Fatal("workspace preparation modified the original initProvider")
+	}
+}
+
+func TestTerraformInitDiagnostic(t *testing.T) {
+	const token = "init-fixture-secret"
+	const path = "/private/fixture-mirror"
+	executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
+		func(_ string, args ...string) kexec.Cmd {
+			if len(args) == 0 || args[0] != "init" {
+				t.Fatalf("unexpected Terraform arguments: %v", args)
+			}
+			return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{
+				func() ([]byte, []byte, error) {
+					return []byte("provider was not found in any of the search locations: " + path + " " + token), nil, exectest.FakeExitError{Status: 1}
+				},
+			}}
+		},
+	}}
+	err := initialize(t.Context(), executor, t.TempDir(), "fixture-version")
+	if err == nil || !strings.Contains(err.Error(), "provider plugin or filesystem mirror") ||
+		strings.Contains(err.Error(), token) || strings.Contains(err.Error(), path) {
+		t.Fatalf("unexpected init diagnostic: %v", err)
 	}
 }

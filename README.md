@@ -110,6 +110,11 @@ VirtualKey created with `issueAwsCredential: true` reports a nonempty
 with `issue: sigv4` in the same provider block of the existing manifest and
 apply it in place. The existing key and its connection Secret are preserved.
 
+If a provider pod receives `SIGKILL` after minting a VirtualKey and before
+publishing its connection Secret, a pod without durable workspace storage can
+leave an orphaned key. Inspect `GET /api/v1/admin/keys` and clean up or import
+any orphaned key before retrying creation.
+
 To adopt an existing Config singleton, set the
 `crossplane.io/external-name: config` annotation explicitly. A new Config
 without the annotation applies its document during creation.

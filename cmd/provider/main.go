@@ -181,7 +181,7 @@ func runWithGate(ctx context.Context, args []string, getConfig func() (*rest.Con
 	// --max-reconcile-rate is a process-wide cap, so both scopes share one limiter.
 	globalRateLimiter := ratelimiter.NewGlobal(*maxReconcileRate)
 
-	proxyCtx, stopProxy := context.WithCancel(ctx)
+	proxyCtx, stopProxy := newProxyContext(ctx)
 	defer stopProxy()
 	proxy, err := clients.StartEgressProxy(proxyCtx, os.Getenv(clients.AllowedEndpointHostsEnv))
 	if err != nil {
@@ -289,4 +289,8 @@ func canWatchCRD(ctx context.Context, mgr manager.Manager) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func newProxyContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.WithoutCancel(ctx))
 }

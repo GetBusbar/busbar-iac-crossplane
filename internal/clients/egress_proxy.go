@@ -24,7 +24,7 @@ func StartEgressProxy(ctx context.Context, allowlist string) (string, error) {
 		return "", err
 	}
 	access := url.UserPassword("busbar", rand.Text())
-	dialer := net.Dialer{Timeout: 10 * time.Second, Control: validateDialAddress}
+	dialer := newProxyDialer()
 	proxy := &egressProxy{
 		auth:      "Basic " + base64.StdEncoding.EncodeToString([]byte(access.Username()+":"+password(access))),
 		allowlist: allowlist,
@@ -50,6 +50,10 @@ type egressProxy struct {
 	auth      string
 	allowlist string
 	dial      func(context.Context, string, string) (net.Conn, error)
+}
+
+func newProxyDialer() *net.Dialer {
+	return &net.Dialer{Timeout: 10 * time.Second, Control: validateDialAddress}
 }
 
 func validateDialAddress(_, address string, _ syscall.RawConn) error {
