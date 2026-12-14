@@ -563,9 +563,20 @@ func (s workspaceWithExecutor) Workspace(ctx context.Context, secrets resource.S
 	return terraform.NewWorkspace(dir, terraform.WithExecutor(s.executor), terraform.WithFilterFn(terraformOutputFilter(setup))), nil
 }
 
+type nopSecretClient struct{}
+
+func (nopSecretClient) GetSecretData(context.Context, *xpv1.SecretReference) (map[string][]byte, error) {
+	return nil, nil
+}
+
+func (nopSecretClient) GetSecretValue(context.Context, xpv1.SecretKeySelector) ([]byte, error) {
+	return nil, nil
+}
+
 func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.T) {
 	obj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "ranker", UID: uuid.NewUUID()}}
 	obj.SetManagementPolicies(xpv1.ManagementPolicies{})
+	obj.SetConditions(xpv1.Available())
 	meta.SetExternalName(obj, recordedID)
 	dir := workspaceDir(obj)
 	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
@@ -679,7 +690,7 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 					}}
 				},
 			}}
-			ws, err := (workspaceWithExecutor{store, executor}).Workspace(ctx, nil, obj, setup, cfg)
+			ws, err := (workspaceWithExecutor{store, executor}).Workspace(ctx, nopSecretClient{}, obj, setup, cfg)
 			if err != nil {
 				t.Fatal(err)
 			}
