@@ -23,7 +23,7 @@ import (
 	namespacedv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
 )
 
-const testMissing = testMissing
+const testMissing = "missing"
 
 func TestClusterProviderConfigDrainRequiresExactDeletingIdentity(t *testing.T) {
 	pc := &namespacedv1beta1.ClusterProviderConfig{
