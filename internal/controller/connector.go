@@ -248,6 +248,14 @@ func (e *externalClient) importedObservation(tr resource.Terraformed, state []by
 	if err := json.Unmarshal(state, &attrs); err != nil {
 		return managed.ExternalObservation{}, err
 	}
+	lateInit := false
+	if slices.Contains(tr.GetManagementPolicies(), xpv1.ManagementActionLateInitialize) {
+		var err error
+		lateInit, err = tr.LateInitialize(state)
+		if err != nil {
+			return managed.ExternalObservation{}, err
+		}
+	}
 	if err := tr.SetObservation(attrs); err != nil {
 		return managed.ExternalObservation{}, err
 	}
@@ -256,7 +264,12 @@ func (e *externalClient) importedObservation(tr resource.Terraformed, state []by
 		return managed.ExternalObservation{}, err
 	}
 	tr.SetConditions(xpv1.Available())
-	return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true, ConnectionDetails: details}, nil
+	return managed.ExternalObservation{
+		ResourceExists:          true,
+		ResourceUpToDate:        true,
+		ResourceLateInitialized: lateInit,
+		ConnectionDetails:       details,
+	}, nil
 }
 
 func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
