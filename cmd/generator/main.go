@@ -124,11 +124,13 @@ func generatedResourceReplacements(scope string) []replacement {
 
 func providerConfigReferenceReplacements() []replacement {
 	const managed = "zz_generated.managed.go"
-	replacements := []replacement{
-		{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
-		{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
-	}
-	for _, file := range []string{"zz_config_types.go", "zz_hook_types.go", "zz_virtualkey_types.go"} {
+	files := []string{"zz_config_types.go", "zz_hook_types.go", "zz_virtualkey_types.go"}
+	replacements := make([]replacement, 0, 2+2*len(files))
+	replacements = append(replacements,
+		replacement{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
+		replacement{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
+	)
+	for _, file := range files {
 		replacements = append(replacements,
 			replacement{file, "\tv2 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v2\"\n", "", 1},
 			replacement{file, "v2.ManagedResourceSpec", "ManagedResourceSpec", 1},

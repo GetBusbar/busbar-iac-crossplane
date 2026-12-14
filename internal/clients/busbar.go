@@ -339,19 +339,29 @@ func deletingExternalResource(mg resource.Managed, managementPoliciesEnabled boo
 	if !meta.WasDeleted(mg) || meta.GetExternalName(mg) == "" {
 		return false
 	}
-	// Match Crossplane Runtime precedence: explicit management policies other
-	// than the default ["*"] supersede legacy deletionPolicy: Orphan.
-	if policies := mg.GetManagementPolicies(); managementPoliciesEnabled && len(policies) != 0 &&
-		!(len(policies) == 1 && policies[0] == xpv1.ManagementActionAll) {
-		for _, action := range policies {
-			if action == xpv1.ManagementActionDelete || action == xpv1.ManagementActionAll {
-				return true
-			}
-		}
-		return false
+	if policies := mg.GetManagementPolicies(); explicitManagementPolicies(policies, managementPoliciesEnabled) {
+		return policiesAllowDelete(policies)
 	}
 	legacy, ok := mg.(resource.Orphanable)
 	return !ok || legacy.GetDeletionPolicy() != xpv1.DeletionOrphan
+}
+
+// Match Crossplane Runtime precedence: explicit management policies other
+// than the default ["*"] supersede legacy deletionPolicy: Orphan.
+func explicitManagementPolicies(policies xpv1.ManagementPolicies, enabled bool) bool {
+	if !enabled || len(policies) == 0 {
+		return false
+	}
+	return len(policies) != 1 || policies[0] != xpv1.ManagementActionAll
+}
+
+func policiesAllowDelete(policies xpv1.ManagementPolicies) bool {
+	for _, action := range policies {
+		if action == xpv1.ManagementActionDelete || action == xpv1.ManagementActionAll {
+			return true
+		}
+	}
+	return false
 }
 
 func deletionGranted(grants []namespacedv1beta1.DeletionGrant, mg resource.ModernManaged, managementPoliciesEnabled bool) bool {

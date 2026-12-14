@@ -35,7 +35,7 @@ func (c labelSafeUsageClient) Get(ctx context.Context, key client.ObjectKey, obj
 	original := obj.DeepCopyObject().(client.Object)
 	setUsageLabel(obj)
 	patch := client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{})
-	return c.Client.Patch(ctx, obj, patch)
+	return c.Patch(ctx, obj, patch)
 }
 
 func (c labelSafeUsageClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {

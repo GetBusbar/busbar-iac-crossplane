@@ -63,14 +63,7 @@ func (c usageClient) List(ctx context.Context, list client.ObjectList, options .
 }
 
 func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opts *client.ListOptions, name string) error {
-	kind, _ := opts.LabelSelector.RequiresExactMatch(xpv1.LabelKeyProviderKind)
-	if kind == "" {
-		if _, modern := list.(*namespaced.ProviderConfigUsageList); modern && !c.scoped {
-			kind = namespaced.ClusterProviderConfigKind
-		} else {
-			kind = cluster.ProviderConfigKind
-		}
-	}
+	kind := c.resolveUsageKind(list, opts.LabelSelector)
 	requirements, selectable := opts.LabelSelector.Requirements()
 	if !selectable {
 		return nil
@@ -92,14 +85,29 @@ func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opt
 		if err != nil {
 			return err
 		}
-		for _, item := range items {
-			if obj, ok := item.(client.Object); ok && matchesUsage(obj, name, kind) && !seen[obj.GetUID()] {
-				matches = append(matches, item)
-				seen[obj.GetUID()] = true
-			}
-		}
+		matches = appendMatchingUsages(matches, seen, items, name, kind)
 	}
 	return meta.SetList(list, matches)
+}
+
+func (c usageClient) resolveUsageKind(list client.ObjectList, selector labels.Selector) string {
+	if kind, exact := selector.RequiresExactMatch(xpv1.LabelKeyProviderKind); exact && kind != "" {
+		return kind
+	}
+	if _, modern := list.(*namespaced.ProviderConfigUsageList); modern && !c.scoped {
+		return namespaced.ClusterProviderConfigKind
+	}
+	return cluster.ProviderConfigKind
+}
+
+func appendMatchingUsages(matches []runtime.Object, seen map[types.UID]bool, items []runtime.Object, name, kind string) []runtime.Object {
+	for _, item := range items {
+		if obj, ok := item.(client.Object); ok && matchesUsage(obj, name, kind) && !seen[obj.GetUID()] {
+			matches = append(matches, item)
+			seen[obj.GetUID()] = true
+		}
+	}
+	return matches
 }
 
 func supplementaryUsageSelector(requirements labels.Requirements) labels.Selector {
