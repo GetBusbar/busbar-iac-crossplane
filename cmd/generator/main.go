@@ -130,9 +130,13 @@ func providerConfigReferenceReplacements() []replacement {
 		replacement{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
 		replacement{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
 	)
+	const (
+		oldV2Import = "\tv1 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v1\"\n\tv2 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v2\"\n)"
+		newV2Import = "\tv1 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v1\"\n)"
+	)
 	for _, file := range files {
 		replacements = append(replacements,
-			replacement{file, "\tv2 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v2\"\n", "", 1},
+			replacement{file, oldV2Import, newV2Import, 1},
 			replacement{file, "v2.ManagedResourceSpec", "ManagedResourceSpec", 1},
 		)
 	}
