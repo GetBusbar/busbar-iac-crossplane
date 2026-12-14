@@ -116,6 +116,24 @@ func generatedResourceReplacements(scope string) []replacement {
 	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "An explicit empty list denies every pool; omission permits all pools.", "")...)
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
 	replacements = append(replacements, lifecycleReplacements(scope)...)
+	if scope == scopeNamespaced {
+		replacements = append(replacements, providerConfigReferenceReplacements()...)
+	}
+	return replacements
+}
+
+func providerConfigReferenceReplacements() []replacement {
+	const managed = "zz_generated.managed.go"
+	replacements := []replacement{
+		{managed, "return mg.Spec.ProviderConfigReference", "return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)", 3},
+		{managed, "mg.Spec.ProviderConfigReference = r", "mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)", 3},
+	}
+	for _, file := range []string{"zz_config_types.go", "zz_hook_types.go", "zz_virtualkey_types.go"} {
+		replacements = append(replacements,
+			replacement{file, "\tv2 \"github.com/crossplane/crossplane-runtime/v2/apis/common/v2\"\n", "", 1},
+			replacement{file, "v2.ManagedResourceSpec", "ManagedResourceSpec", 1},
+		)
+	}
 	return replacements
 }
 

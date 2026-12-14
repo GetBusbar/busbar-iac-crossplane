@@ -101,14 +101,73 @@ fn rust_toolchain_is_declared_in_the_repo() {
     );
 }
 
+fn yaml_lines(yaml: &str) -> impl Iterator<Item = (usize, &str)> {
+    yaml.lines().filter_map(|line| {
+        let active = line.split_once('#').map_or(line, |(active, _)| active);
+        let trimmed = active.trim();
+        (!trimmed.is_empty()).then(|| (active.len() - active.trim_start().len(), trimmed))
+    })
+}
+
+fn default_branch_disables_auto_cancel(yaml: &str) -> bool {
+    let mut lines = yaml_lines(yaml);
+    let mut workflow = lines
+        .by_ref()
+        .skip_while(|line| *line != (0, "workflow:"))
+        .skip(1)
+        .take_while(|(indent, _)| *indent > 0);
+    let Some((rules_indent, _)) = workflow.find(|(_, line)| *line == "rules:") else {
+        return false;
+    };
+    let mut rules = workflow
+        .take_while(|(indent, _)| *indent > rules_indent)
+        .peekable();
+    let Some(&(rule_indent, _)) = rules.peek() else {
+        return false;
+    };
+    if !rules.any(|(indent, line)| {
+        indent == rule_indent
+            && line.strip_prefix("- if:").is_some_and(|condition| {
+                condition.trim().trim_matches(['\'', '"'])
+                    == "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+            })
+    }) {
+        return false;
+    }
+    let mut rule = rules.take_while(|(indent, _)| *indent > rule_indent);
+    let Some((cancel_indent, _)) =
+        rule.find(|(indent, line)| *indent == rule_indent + 2 && *line == "auto_cancel:")
+    else {
+        return false;
+    };
+    rule.take_while(|(indent, _)| *indent > cancel_indent)
+        .any(|(indent, line)| indent == cancel_indent + 2 && line == "on_new_commit: none")
+}
+
 #[test]
 fn default_branch_pipelines_are_never_auto_cancelled() {
-    // F261: every dev commit keeps its result; only merge request pipelines are cancelled by a newer push.
-    let ci = ci();
     assert!(
-        ci.contains("on_new_commit: none"),
-        "a newer dev push can cancel a dev pipeline"
+        default_branch_disables_auto_cancel(&ci()),
+        "a newer default-branch push can cancel a default-branch pipeline"
     );
+}
+
+#[test]
+fn commented_default_branch_auto_cancel_does_not_count() {
+    let fixture = r#"
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      # auto_cancel:
+      #   on_new_commit: none
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      auto_cancel:
+        on_new_commit: none
+"#;
+    assert!(!default_branch_disables_auto_cancel(fixture));
+    assert!(default_branch_disables_auto_cancel(
+        &fixture.replace("      # ", "      ")
+    ));
 }
 
 #[test]

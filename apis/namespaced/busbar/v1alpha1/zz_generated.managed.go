@@ -20,7 +20,7 @@ func (mg *Config) GetManagementPolicies() xpv1.ManagementPolicies {
 
 // GetProviderConfigReference of this Config.
 func (mg *Config) GetProviderConfigReference() *xpv1.ProviderConfigReference {
-	return mg.Spec.ProviderConfigReference
+	return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)
 }
 
 // GetWriteConnectionSecretToReference of this Config.
@@ -40,7 +40,7 @@ func (mg *Config) SetManagementPolicies(r xpv1.ManagementPolicies) {
 
 // SetProviderConfigReference of this Config.
 func (mg *Config) SetProviderConfigReference(r *xpv1.ProviderConfigReference) {
-	mg.Spec.ProviderConfigReference = r
+	mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)
 }
 
 // SetWriteConnectionSecretToReference of this Config.
@@ -60,7 +60,7 @@ func (mg *Hook) GetManagementPolicies() xpv1.ManagementPolicies {
 
 // GetProviderConfigReference of this Hook.
 func (mg *Hook) GetProviderConfigReference() *xpv1.ProviderConfigReference {
-	return mg.Spec.ProviderConfigReference
+	return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)
 }
 
 // GetWriteConnectionSecretToReference of this Hook.
@@ -80,7 +80,7 @@ func (mg *Hook) SetManagementPolicies(r xpv1.ManagementPolicies) {
 
 // SetProviderConfigReference of this Hook.
 func (mg *Hook) SetProviderConfigReference(r *xpv1.ProviderConfigReference) {
-	mg.Spec.ProviderConfigReference = r
+	mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)
 }
 
 // SetWriteConnectionSecretToReference of this Hook.
@@ -100,7 +100,7 @@ func (mg *VirtualKey) GetManagementPolicies() xpv1.ManagementPolicies {
 
 // GetProviderConfigReference of this VirtualKey.
 func (mg *VirtualKey) GetProviderConfigReference() *xpv1.ProviderConfigReference {
-	return mg.Spec.ProviderConfigReference
+	return (*xpv1.ProviderConfigReference)(mg.Spec.ProviderConfigReference)
 }
 
 // GetWriteConnectionSecretToReference of this VirtualKey.
@@ -120,7 +120,7 @@ func (mg *VirtualKey) SetManagementPolicies(r xpv1.ManagementPolicies) {
 
 // SetProviderConfigReference of this VirtualKey.
 func (mg *VirtualKey) SetProviderConfigReference(r *xpv1.ProviderConfigReference) {
-	mg.Spec.ProviderConfigReference = r
+	mg.Spec.ProviderConfigReference = (*ProviderConfigReference)(r)
 }
 
 // SetWriteConnectionSecretToReference of this VirtualKey.

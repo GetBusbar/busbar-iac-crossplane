@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	v1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
-	v2 "github.com/crossplane/crossplane-runtime/v2/apis/common/v2"
 )
 
 // +kubebuilder:validation:XValidation:rule="has(self.allowedPools) == has(oldSelf.allowedPools) && (!has(self.allowedPools) || self.allowedPools == oldSelf.allowedPools)",message="allowedPools is immutable. Replace the managed resource to change it."
@@ -139,8 +138,8 @@ type VirtualKeyParameters struct {
 // +kubebuilder:validation:XValidation:rule="(has(self.managementPolicies) && !('*' in self.managementPolicies || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies)) || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name) > 0)",message="VirtualKey creation requires writeConnectionSecretToRef."
 // +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.allowedPools) && !has(self.initProvider.issueAwsCredential) && !has(self.initProvider.name) : !has(oldSelf.initProvider.allowedPools) && !has(oldSelf.initProvider.issueAwsCredential) && !has(oldSelf.initProvider.name))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type VirtualKeySpec struct {
-	v2.ManagedResourceSpec `json:",inline"`
-	ForProvider            VirtualKeyParameters `json:"forProvider"`
+	ManagedResourceSpec `json:",inline"`
+	ForProvider         VirtualKeyParameters `json:"forProvider"`
 	// THIS IS A BETA FIELD. It will be honored
 	// unless the Management Policies feature flag is disabled.
 	// InitProvider holds the same fields as ForProvider, with the exception

@@ -81,7 +81,7 @@ func (c clusterScopeClient) Get(ctx context.Context, key client.ObjectKey, obj c
 
 func setup(t *testing.T, c client.Client, mg resource.Managed) (map[string]any, error) {
 	t.Helper()
-	ps, err := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", c, "http://127.0.0.1:1")(context.Background(), c, mg)
+	ps, err := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", c, "http://127.0.0.1:1", true)(context.Background(), c, mg)
 	if err != nil {
 		return nil, err
 	}

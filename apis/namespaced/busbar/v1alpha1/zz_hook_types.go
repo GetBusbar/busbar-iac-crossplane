@@ -11,7 +11,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	v1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
-	v2 "github.com/crossplane/crossplane-runtime/v2/apis/common/v2"
 )
 
 // +kubebuilder:validation:XValidation:rule="has(self.kind) == has(oldSelf.kind) && (!has(self.kind) || self.kind == oldSelf.kind)",message="kind is immutable. Replace the managed resource to change it."
@@ -212,8 +211,8 @@ type HookParameters struct {
 // HookSpec defines the desired state of Hook
 // +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.kind) && !has(self.initProvider.prompt) && !has(self.initProvider.user) : !has(oldSelf.initProvider.kind) && !has(oldSelf.initProvider.prompt) && !has(oldSelf.initProvider.user))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type HookSpec struct {
-	v2.ManagedResourceSpec `json:",inline"`
-	ForProvider            HookParameters `json:"forProvider"`
+	ManagedResourceSpec `json:",inline"`
+	ForProvider         HookParameters `json:"forProvider"`
 	// THIS IS A BETA FIELD. It will be honored
 	// unless the Management Policies feature flag is disabled.
 	// InitProvider holds the same fields as ForProvider, with the exception

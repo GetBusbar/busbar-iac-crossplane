@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
@@ -67,17 +68,10 @@ type externalClient struct {
 	filter        func(string) string
 }
 
-func isObserveOnly(mg xpresource.Managed) bool {
+func isReadOrDeleteOnly(mg xpresource.Managed) bool {
 	policies := mg.GetManagementPolicies()
-	return slices.Contains(policies, xpv1.ManagementActionObserve) &&
-		!slices.ContainsFunc(policies, func(action xpv1.ManagementAction) bool {
-			switch action {
-			case xpv1.ManagementActionAll, xpv1.ManagementActionCreate, xpv1.ManagementActionUpdate, xpv1.ManagementActionDelete:
-				return true
-			default:
-				return false
-			}
-		})
+	return len(policies) > 0 && !slices.Contains(policies, xpv1.ManagementActionAll) &&
+		!slices.Contains(policies, xpv1.ManagementActionCreate) && !slices.Contains(policies, xpv1.ManagementActionUpdate)
 }
 
 func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
@@ -88,8 +82,7 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 	if meta.WasDeleted(mg) {
 		return e.observeDeletion(ctx, tr)
 	}
-	policies := mg.GetManagementPolicies()
-	if slices.Contains(policies, xpv1.ManagementActionAll) || slices.Contains(policies, xpv1.ManagementActionCreate) || slices.Contains(policies, xpv1.ManagementActionUpdate) {
+	if !isReadOrDeleteOnly(mg) {
 		return e.ExternalClient.Observe(ctx, mg)
 	}
 	return e.observeImport(ctx, tr)
@@ -100,7 +93,7 @@ func (e *externalClient) observeDeletion(ctx context.Context, tr resource.Terraf
 	if err != nil {
 		return managed.ExternalObservation{}, err
 	}
-	if state.GetAttributes() != nil {
+	if stateMatchesIdentity(state, tr) {
 		return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
 	}
 	// Import reloads the external object by its recorded ID. Repeating this
@@ -122,7 +115,14 @@ func (e *externalClient) observeImport(ctx context.Context, tr resource.Terrafor
 		return managed.ExternalObservation{}, err
 	}
 	var args []string
-	if state.GetAttributes() == nil {
+	if !stateMatchesIdentity(state, tr) {
+		if len(state.Resources) != 0 {
+			state.Resources = nil
+			state.RootOutputs = nil
+			if err := writeJSON(path, state); err != nil {
+				return managed.ExternalObservation{}, err
+			}
+		}
 		args = []string{terraformImport, terraformNoInput, "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
 	} else {
 		args = []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
@@ -144,6 +144,9 @@ func (e *externalClient) observeState(tr resource.Terraformed, path string, impo
 			return managed.ExternalObservation{}, errors.New("terraform import succeeded without writing a resource instance")
 		}
 		return managed.ExternalObservation{}, nil
+	}
+	if !stateMatchesIdentity(state, tr) {
+		return managed.ExternalObservation{}, errors.New("terraform observation returned a different resource identity")
 	}
 	if meta.WasDeleted(tr) {
 		return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
@@ -222,21 +225,52 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 	if meta.WasDeleted(mg) {
 		return managed.ExternalCreation{}, errors.New("cannot create a deleting resource")
 	}
-	if isObserveOnly(mg) {
-		return managed.ExternalCreation{}, errors.New("cannot create an observe-only resource")
+	if isReadOrDeleteOnly(mg) {
+		return managed.ExternalCreation{}, errors.New("cannot create a read/delete-only resource")
 	}
-	if err := e.reserveConnectionSecret(ctx, mg); err != nil {
+	reserved, err := e.reserveConnectionSecret(ctx, mg)
+	if err != nil {
 		return managed.ExternalCreation{}, err
 	}
-	return e.ExternalClient.Create(ctx, mg)
+	creation, err := e.ExternalClient.Create(ctx, mg)
+	if err != nil || reserved == nil {
+		return creation, err
+	}
+	if err := e.persistConnectionSecret(ctx, reserved, creation.ConnectionDetails); err != nil {
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, err)
+	}
+	return creation, nil
+}
+
+func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *corev1.Secret, details managed.ConnectionDetails) error {
+	if len(details) == 0 {
+		return errors.New("VirtualKey creation returned no connection details")
+	}
+	desired := reserved.DeepCopy()
+	desired.Type = xpresource.SecretTypeConnection
+	desired.Data = details
+	delete(desired.Annotations, connectionWriteCheck)
+	patch := client.MergeFromWithOptions(reserved, client.MergeFromWithOptimisticLock{})
+	return e.kube.Patch(ctx, desired, patch)
+}
+
+func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, persistErr error) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	// Synchronous Upjet Create sets the external name on mg from the new state
+	// before returning. Delete uses that same workspace to revoke the key.
+	if _, err := e.ExternalClient.Delete(cleanupCtx, mg); err != nil {
+		return fmt.Errorf("persist VirtualKey connection Secret: %w; revocation failed (manual cleanup may be required): %w", persistErr, err)
+	}
+	return fmt.Errorf("persist VirtualKey connection Secret: %w; newly minted key revoked", persistErr)
 }
 
 func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (managed.ExternalUpdate, error) {
 	if meta.WasDeleted(mg) {
 		return managed.ExternalUpdate{}, errors.New("cannot update a deleting resource")
 	}
-	if isObserveOnly(mg) {
-		return managed.ExternalUpdate{}, errors.New("cannot update an observe-only resource")
+	if isReadOrDeleteOnly(mg) {
+		return managed.ExternalUpdate{}, errors.New("cannot update a read/delete-only resource")
 	}
 	if err := requireConnectionSecret(mg); err != nil {
 		return managed.ExternalUpdate{}, err
@@ -245,15 +279,32 @@ func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (man
 }
 
 func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
-	if isObserveOnly(mg) {
-		return managed.ExternalDelete{}, errors.New("cannot delete an observe-only resource")
+	policies := mg.GetManagementPolicies()
+	if isReadOrDeleteOnly(mg) && !slices.Contains(policies, xpv1.ManagementActionDelete) {
+		return managed.ExternalDelete{}, errors.New("management policies do not permit deletion")
+	}
+	if meta.GetExternalName(mg) == "" {
+		return managed.ExternalDelete{}, nil
+	}
+	tr, ok := mg.(resource.Terraformed)
+	if !ok {
+		return managed.ExternalDelete{}, errors.New("expected terraformed resource")
+	}
+	state, err := readState(filepath.Join(workspaceDir(mg), stateFilename))
+	if err != nil {
+		return managed.ExternalDelete{}, err
+	}
+	if !stateMatchesIdentity(state, tr) {
+		return managed.ExternalDelete{}, errors.New("terraform state does not match the external name for deletion")
 	}
 	return e.ExternalClient.Delete(ctx, mg)
 }
 
-func (e *externalClient) reserveConnectionSecret(ctx context.Context, mg xpresource.Managed) error { //nolint:gocyclo // keep reservation and ownership checks in order
+const connectionWriteCheck = "busbar.crossplane.io/connection-write-check"
+
+func (e *externalClient) reserveConnectionSecret(ctx context.Context, mg xpresource.Managed) (*corev1.Secret, error) { //nolint:gocyclo // keep reservation and ownership checks in order
 	if err := requireConnectionSecret(mg); err != nil {
-		return err
+		return nil, err
 	}
 	var desired *corev1.Secret
 	switch key := mg.(type) {
@@ -262,26 +313,26 @@ func (e *externalClient) reserveConnectionSecret(ctx context.Context, mg xpresou
 	case *namespacedv1alpha1.VirtualKey:
 		desired = xpresource.LocalConnectionSecretFor(key, namespacedv1alpha1.VirtualKey_GroupVersionKind)
 	default:
-		return nil
+		return nil, nil
 	}
 	if e.kube == nil || mg.GetUID() == "" {
-		return errors.New("connection secret reservation requires a Kubernetes client and resource UID")
+		return nil, errors.New("connection secret reservation requires a Kubernetes client and resource UID")
 	}
 	current := &corev1.Secret{}
 	err := e.kube.Get(ctx, client.ObjectKeyFromObject(desired), current)
 	if apierrors.IsNotFound(err) {
 		if err := e.kube.Create(ctx, desired); err != nil {
-			return fmt.Errorf("reserve connection secret destination: %w", err)
+			return nil, fmt.Errorf("reserve connection secret destination: %w", err)
 		}
 		current = desired
 	} else if err != nil {
-		return fmt.Errorf("read connection secret destination: %w", err)
+		return nil, fmt.Errorf("read connection secret destination: %w", err)
 	}
 	if !metav1.IsControlledBy(current, mg) {
-		return errors.New("connection secret destination already exists and is not controlled by this VirtualKey")
+		return nil, errors.New("connection secret destination already exists and is not controlled by this VirtualKey")
 	}
 	if current.Immutable != nil && *current.Immutable {
-		return errors.New("connection secret destination is immutable")
+		return nil, errors.New("connection secret destination is immutable")
 	}
 	// Crossplane publishes with a merge patch. Verify that the caller can
 	// patch the reserved version without changing its data or metadata.
@@ -290,12 +341,12 @@ func (e *externalClient) reserveConnectionSecret(ctx context.Context, mg xpresou
 	if probe.Annotations == nil {
 		probe.Annotations = make(map[string]string)
 	}
-	probe.Annotations["busbar.crossplane.io/connection-write-check"] = string(mg.GetUID())
+	probe.Annotations[connectionWriteCheck] = string(mg.GetUID())
 	patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
 	if err := e.kube.Patch(ctx, probe, patch, client.DryRunAll); err != nil {
-		return fmt.Errorf("check connection secret destination write access: %w", err)
+		return nil, fmt.Errorf("check connection secret destination write access: %w", err)
 	}
-	return nil
+	return current, nil
 }
 
 func requireConnectionSecret(mg xpresource.Managed) error {

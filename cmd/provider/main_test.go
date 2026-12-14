@@ -205,10 +205,7 @@ func TestRunReportsSafeStartPrecheckError(t *testing.T) {
 	}
 }
 
-// Controller names are unique per process in controller-runtime, so this file
-// sets up each controller set once: the CRD gate for SafeStart, and the busbar
-// controllers when the provider may not watch CRDs.
-
+// Each isolated scenario retries registration in the same subprocess.
 func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
 	if !testutil.RunInSubprocess(t) {
 		return
@@ -248,10 +245,9 @@ func TestRunSetsUpCRDGateForSafeStart(t *testing.T) {
 	}
 
 	// A second set-up in the same process must report the clashing CRD gate.
-	err := run(shortContext(t), requiredArgs(), server.config, prometheus.NewRegistry())
-	if err == nil || !strings.HasPrefix(err.Error(), "Cannot setup CRD gate") {
-		t.Fatalf("second run() error = %v; want CRD gate set-up error", err)
-	}
+	assertRegistrationClash(t, "Cannot setup CRD gate", func() error {
+		return runWithGate(shortContext(t), args, server.config, prometheus.NewRegistry(), &recordingGate{})
+	})
 }
 
 type recordingGate struct {
@@ -292,8 +288,7 @@ func TestRunWithoutCRDWatchSetsUpControllersBeforeStart(t *testing.T) {
 	}
 
 	// A second set-up in the same process must report the clashing controllers.
-	err = run(shortContext(t), args, server.config, prometheus.NewRegistry())
-	if err == nil || !strings.HasPrefix(err.Error(), "Cannot setup cluster-scoped busbar controllers") {
-		t.Fatalf("second run() error = %v; want controller set-up error", err)
-	}
+	assertRegistrationClash(t, "Cannot setup cluster-scoped busbar controllers", func() error {
+		return run(shortContext(t), args, server.config, prometheus.NewRegistry())
+	})
 }

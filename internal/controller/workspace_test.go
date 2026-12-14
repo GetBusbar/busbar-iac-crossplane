@@ -104,6 +104,68 @@ func TestConfigWorkspaceStartsWithoutSyntheticResource(t *testing.T) {
 	}
 }
 
+const recordedID = "recorded-id"
+
+func fixtureState(attrs string) *tfjson.StateV4 {
+	state := tfjson.NewStateV4()
+	state.Resources = []tfjson.ResourceStateV4{{Instances: []tfjson.InstanceObjectStateV4{{AttributesRaw: []byte(attrs)}}}}
+	return state
+}
+
+func TestWorkspaceStateUsesExternalIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, externalName, attrs, want string
+		deleting                        bool
+	}{
+		{"foreign ID", recordedID, `{"id":"foreign"}`, "", true},
+		{"missing ID", recordedID, `{"name":"foreign"}`, "", true},
+		{"non-string ID", recordedID, `{"id":42}`, "", true},
+		{"no deletion identity", "", `{"id":"foreign"}`, "", true},
+		{"recover creation", "", `{"id":"new-key"}`, "new-key", false},
+		{"mismatched observation", recordedID, `{"id":"foreign"}`, recordedID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "app", UID: uuid.NewUUID()}}
+			meta.SetExternalName(obj, tc.externalName)
+			if tc.deleting {
+				now := metav1.Now()
+				obj.SetDeletionTimestamp(&now)
+			}
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			store.DisableCLI()
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			dir := workspaceDir(obj)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, stateFilename)
+			if err := writeJSON(path, fixtureState(tc.attrs)); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
+			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+			if _, err := store.Workspace(t.Context(), nil, obj, setup, cfg); err != nil {
+				t.Fatal(err)
+			}
+			state, err := readState(path)
+			if err != nil || stateIdentity(state, obj.GetTerraformResourceType()) != tc.want {
+				t.Fatalf("prepared identity = %q (%v), want %q", stateIdentity(state, obj.GetTerraformResourceType()), err, tc.want)
+			}
+			if tc.externalName == "" {
+				external := &externalClient{ExternalClient: managed.ExternalClientFns{
+					DeleteFn: func(context.Context, xpresource.Managed) (managed.ExternalDelete, error) {
+						t.Fatal("destroy called without an external name")
+						return managed.ExternalDelete{}, nil
+					},
+				}}
+				if _, err := external.Delete(t.Context(), obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 	for _, object := range []resource.Terraformed{&cluster.VirtualKey{}, &namespaced.Hook{}} {
 		t.Run(object.GetTerraformResourceType(), func(t *testing.T) {
@@ -111,15 +173,21 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 			object.SetName("2.checkout")
 			now := metav1.Now()
 			object.SetDeletionTimestamp(&now)
-			meta.SetExternalName(object, "recorded-id")
+			meta.SetExternalName(object, recordedID)
 			dir := workspaceDir(object)
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(dir) })
 			path := filepath.Join(dir, stateFilename)
-			state := tfjson.NewStateV4()
-			state.Resources = []tfjson.ResourceStateV4{{Instances: []tfjson.InstanceObjectStateV4{{AttributesRaw: []byte(`{"id":"recorded-id"}`)}}}}
+			identityField := "id"
+			if object.GetTerraformResourceType() == hookKind {
+				identityField = "name"
+			}
+			state := fixtureState(`{"` + identityField + `":"` + recordedID + `"}`)
+			if err := writeJSON(path, fixtureState(`{"`+identityField+`":"foreign"}`)); err != nil {
+				t.Fatal(err)
+			}
 			address := object.GetTerraformResourceType() + "." + terraformLabel(object.GetName())
 			executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 				importFixture(t, address, func() ([]byte, []byte, error) {
@@ -129,14 +197,26 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 					return []byte("Cannot import non-existent remote object"), nil, errors.New("not found")
 				}),
 			}}
-			external := &externalClient{executor: executor}
-			got, err := external.Observe(context.Background(), object)
+			destroyed := false
+			external := &externalClient{executor: executor, ExternalClient: managed.ExternalClientFns{
+				DeleteFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
+					current, err := readState(path)
+					if err != nil || !stateMatchesIdentity(current, object) || meta.GetExternalName(mg) != recordedID {
+						t.Fatalf("destroy would use the wrong identity: %v", err)
+					}
+					destroyed = true
+					return managed.ExternalDelete{}, writeJSON(path, tfjson.NewStateV4())
+				},
+			}}
+			if _, err := external.Delete(t.Context(), object); err == nil || destroyed {
+				t.Fatal("Delete accepted stale workspace state before import")
+			}
+			got, err := external.Observe(t.Context(), object)
 			if err != nil || !got.ResourceExists {
 				t.Fatalf("recovery = %#v, %v", got, err)
 			}
-			// Model Terraform destroy removing the instance.
-			if err := writeJSON(path, tfjson.NewStateV4()); err != nil {
-				t.Fatal(err)
+			if _, err := external.Delete(t.Context(), object); err != nil || !destroyed {
+				t.Fatalf("validated external identity was not destroyed: %v", err)
 			}
 			got, err = external.Observe(context.Background(), object)
 			if err != nil || got.ResourceExists || executor.CommandCalls != 2 {
@@ -149,7 +229,7 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 func importFixture(t *testing.T, address string, action exectest.FakeAction) exectest.FakeCommandAction {
 	t.Helper()
 	return func(command string, args ...string) kexec.Cmd {
-		want := []string{terraformImport, terraformNoInput, "-lock=false", address, "recorded-id"}
+		want := []string{terraformImport, terraformNoInput, "-lock=false", address, recordedID}
 		if command != "terraform" || !slices.Equal(args, want) {
 			t.Fatalf("import command = %s %v, want terraform %v", command, args, want)
 		}
@@ -269,19 +349,19 @@ func TestVirtualKeyReservesConnectionSecretBeforeMint(t *testing.T) {
 				if err != nil || mints != 1 {
 					t.Fatalf("valid destination failed to mint: %v, %d calls", err, mints)
 				}
-				if published, err := publish(ctx, kube, got.ConnectionDetails); err != nil || !published {
-					t.Fatalf("Crossplane could not publish to the reservation: %t, %v", published, err)
-				}
 				current := &corev1.Secret{}
 				if err := kube.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil || string(current.Data["credential"]) != "minted" {
-					t.Fatalf("credential was not published: %v", err)
+					t.Fatalf("credential was not stored before Create returned: %v", err)
+				}
+				if published, err := publish(ctx, kube, got.ConnectionDetails); err != nil || published {
+					t.Fatalf("Crossplane publication was not a no-op: %t, %v", published, err)
 				}
 			})
 		}
 	}
 }
 
-func TestObserveOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
+func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 	for scope, objects := range map[string][]resource.Terraformed{
 		"cluster":    {&cluster.VirtualKey{}, &cluster.Hook{}},
 		"namespaced": {&namespaced.VirtualKey{}, &namespaced.Hook{}},
@@ -292,8 +372,12 @@ func TestObserveOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				ctx := t.Context()
 				obj.SetUID(uuid.NewUUID())
 				obj.SetName("adopted")
-				obj.SetManagementPolicies(xpv1.ManagementPolicies{xpv1.ManagementActionObserve})
-				meta.SetExternalName(obj, "recorded-id")
+				policies := xpv1.ManagementPolicies{xpv1.ManagementActionObserve}
+				if kind == hookKind {
+					policies = append(policies, xpv1.ManagementActionDelete)
+				}
+				obj.SetManagementPolicies(policies)
+				meta.SetExternalName(obj, recordedID)
 				store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
 				store.DisableCLI()
 				t.Cleanup(func() { _ = store.Remove(obj) })
@@ -326,15 +410,20 @@ func TestObserveOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				}
 				observationField := "enabled"
 				imported, refreshed := any(true), any(false)
-				if kind == "busbar_hook" {
+				if kind == hookKind {
 					observationField = "priority"
 					imported, refreshed = float64(10), float64(20)
 				}
 				persistObservation := func(value any) exectest.FakeAction {
 					return func() ([]byte, []byte, error) {
-						attrs, err := json.Marshal(map[string]any{
-							"id": meta.GetExternalName(obj), "name": "remote-name", observationField: value,
-						})
+						observation := map[string]any{observationField: value}
+						if kind == hookKind {
+							observation["name"] = meta.GetExternalName(obj)
+						} else {
+							observation["id"] = meta.GetExternalName(obj)
+							observation["name"] = "remote-name"
+						}
+						attrs, err := json.Marshal(observation)
 						if err != nil {
 							return nil, nil, err
 						}
@@ -383,8 +472,32 @@ func TestObserveOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				if _, err := external.Update(ctx, obj); err == nil {
 					t.Error("observe-only resource permitted Update")
 				}
-				if _, err := external.Delete(ctx, obj); err == nil {
-					t.Error("observe-only resource permitted Delete")
+				if !slices.Contains(policies, xpv1.ManagementActionDelete) {
+					if _, err := external.Delete(ctx, obj); err == nil {
+						t.Error("observe-only resource permitted Delete")
+					}
+					return
+				}
+				now := metav1.Now()
+				obj.SetDeletionTimestamp(&now)
+				if err := store.Remove(obj); err != nil {
+					t.Fatal(err)
+				}
+				prepare()
+				executor.CommandScript = append(executor.CommandScript, importFixture(t, kind+"."+obj.GetName(), persistObservation(refreshed)))
+				got, err := external.Observe(ctx, obj)
+				if err != nil || !got.ResourceExists {
+					t.Fatalf("observation after workspace loss = %#v, %v", got, err)
+				}
+				destroyed := false
+				external.ExternalClient = managed.ExternalClientFns{
+					DeleteFn: func(context.Context, xpresource.Managed) (managed.ExternalDelete, error) {
+						destroyed = true
+						return managed.ExternalDelete{}, nil
+					},
+				}
+				if _, err := external.Delete(ctx, obj); err != nil || !destroyed {
+					t.Fatalf("Hook deletion after workspace loss failed: %v", err)
 				}
 			})
 		}
@@ -428,6 +541,63 @@ func TestTerraformObservationDiagnostics(t *testing.T) {
 			}
 			if (errors.Is(tc.cause, context.Canceled) || errors.Is(tc.cause, context.DeadlineExceeded)) && !errors.Is(err, tc.cause) {
 				t.Fatalf("context error does not wrap %v: %v", tc.cause, err)
+			}
+		})
+	}
+}
+
+func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
+	writeErr := errors.New("connection Secret write failed")
+	revokeErr := errors.New("gateway failed to revoke key")
+	for _, tc := range []struct {
+		name       string
+		cleanupErr error
+		message    string
+	}{
+		{"revoked", nil, "newly minted key revoked"},
+		{"revocation failed", revokeErr, "manual cleanup may be required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app", UID: uuid.NewUUID()}}
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(_ context.Context, _ client.WithWatch, _ client.Object, _ client.Patch, opts ...client.PatchOption) error {
+					if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) != 0 {
+						return nil
+					}
+					return writeErr
+				},
+			}).Build()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			revocations := 0
+			external := &externalClient{kube: kube, ExternalClient: managed.ExternalClientFns{
+				CreateFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+					meta.SetExternalName(mg, recordedID)
+					cancel()
+					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{"credential": []byte("minted")}}, nil
+				},
+				DeleteFn: func(cleanupCtx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
+					revocations++
+					if cleanupCtx.Err() != nil || meta.GetExternalName(mg) != recordedID {
+						t.Fatalf("revocation received an invalid context or key identity: %v", cleanupCtx.Err())
+					}
+					if _, bounded := cleanupCtx.Deadline(); !bounded {
+						t.Fatal("revocation has no deadline")
+					}
+					return managed.ExternalDelete{}, tc.cleanupErr
+				},
+			}}
+			got, err := external.Create(ctx, obj)
+			if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), tc.message) || len(got.ConnectionDetails) != 0 || revocations != 1 {
+				t.Fatalf("failed publication = %#v, %v (%d revocations)", got, err, revocations)
+			}
+			if tc.cleanupErr != nil && !errors.Is(err, tc.cleanupErr) {
+				t.Fatalf("publication error dropped the revocation cause: %v", err)
 			}
 		})
 	}
