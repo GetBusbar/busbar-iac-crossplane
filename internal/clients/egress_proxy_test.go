@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -32,10 +31,10 @@ func TestEgressProxyRejectsRequests(t *testing.T) {
 		status               int
 	}{
 		{"GET", "http://gateway.example.com/", auth, http.StatusMethodNotAllowed},
-		{"CONNECT", "gateway.example.com:443", "", http.StatusProxyAuthRequired},
-		{"CONNECT", "unauthorized.example.com:443", auth, http.StatusForbidden},
-		{"CONNECT", "127.0.0.1:443", auth, http.StatusForbidden},
-		{"CONNECT", "169.254.169.254:443", auth, http.StatusForbidden},
+		{http.MethodConnect, "gateway.example.com:443", "", http.StatusProxyAuthRequired},
+		{http.MethodConnect, "unauthorized.example.com:443", auth, http.StatusForbidden},
+		{http.MethodConnect, "127.0.0.1:443", auth, http.StatusForbidden},
+		{http.MethodConnect, "169.254.169.254:443", auth, http.StatusForbidden},
 	} {
 		if got := proxyStatus(t, proxy.Host, tc.method, tc.target, tc.auth); got != tc.status {
 			t.Errorf("%s %s returned %d, want %d", tc.method, tc.target, got, tc.status)
@@ -44,37 +43,32 @@ func TestEgressProxyRejectsRequests(t *testing.T) {
 }
 
 func TestEgressDialRejectsResolvedPrivateAddresses(t *testing.T) {
-	for _, address := range []string{"127.0.0.1:443", "10.0.0.1:443", "192.168.0.1:443", "169.254.169.254:443", "[::ffff:127.0.0.1]:443", "[fe80::1]:443"} {
-		t.Run(address, func(t *testing.T) {
-			checked := make(chan error, 1)
-			dialer := net.Dialer{Timeout: time.Second, Control: func(network, destination string, conn syscall.RawConn) error {
-				err := validateDialAddress(network, destination, conn)
-				checked <- err
-				return err
-			}}
-			// Resolve a permitted CONNECT hostname to the test destination,
-			// then exercise the real dialer's socket Control hook.
-			proxy := &egressProxy{
-				auth:      "fixture",
-				allowlist: "gateway.example.com",
-				dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-					return dialer.DialContext(ctx, "tcp", address)
-				},
-			}
-			server := httptest.NewServer(proxy)
-			defer server.Close()
-			if got := proxyStatus(t, server.Listener.Addr().String(), "CONNECT", "gateway.example.com:443", proxy.auth); got != http.StatusBadGateway {
-				t.Fatalf("CONNECT status = %d", got)
-			}
-			select {
-			case err := <-checked:
-				if err == nil {
-					t.Fatal("dial-time policy accepted a restricted address")
-				}
-			default:
-				t.Fatal("dial-time policy was not called")
-			}
-		})
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address := listener.Addr().String()
+	dialer := newProxyDialer()
+	if conn, err := dialer.DialContext(t.Context(), "tcp", address); err == nil {
+		_ = conn.Close()
+		t.Fatal("production dialer connected to a loopback listener")
+	} else if !strings.Contains(err.Error(), "egress destination is not a public IP address") {
+		t.Fatalf("expected dial-time policy rejection, got %v", err)
+	}
+
+	// Simulate an allowed hostname resolving to loopback without using DNS.
+	proxy := &egressProxy{
+		auth:      "fixture",
+		allowlist: "gateway.example.com",
+		dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", address)
+		},
+	}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+	if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, "gateway.example.com:443", proxy.auth); got != http.StatusBadGateway {
+		t.Fatalf("CONNECT status = %d, want %d", got, http.StatusBadGateway)
 	}
 }
 

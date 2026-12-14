@@ -159,7 +159,7 @@ func TestWorkspaceConfigSecretReferences(t *testing.T) {
 				}
 				if mode == testOverride {
 					want = override
-					keys = []string{testDocumentKey, testOverride}
+					keys = []string{testOverride}
 				}
 				flags := &feature.Flags{}
 				flags.Enable(feature.EnableBetaManagementPolicies)

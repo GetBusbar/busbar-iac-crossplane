@@ -267,7 +267,7 @@ func clearStaleLegacyUsage(ctx context.Context, c client.Client, reader client.R
 	if err := reader.Get(ctx, key, usage); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if !metav1.IsControlledBy(usage, mg) || usage.GetProviderConfigReference() == *mg.GetProviderConfigReference() {
+	if !metav1.IsControlledBy(usage, mg) || usage.GetProviderConfigReference().Name == mg.GetProviderConfigReference().Name {
 		return nil
 	}
 	uid, version := usage.GetUID(), usage.GetResourceVersion()

@@ -81,7 +81,16 @@ func TestChangingProviderConfigReferenceClearsOldUsage(t *testing.T) {
 	}
 }
 
+func TestProviderConfigRevalidatesUIDBeforeTrackingUsage(t *testing.T) {
+	testProviderConfigReplacement(t, 2, 0)
+}
+
 func TestProviderConfigRevalidatesUIDAfterTrackingUsage(t *testing.T) {
+	testProviderConfigReplacement(t, 3, 1)
+}
+
+func testProviderConfigReplacement(t *testing.T, replaceAt, usagesBeforeReplacement int) {
+	t.Helper()
 	pc := &namespacedv1beta1.ProviderConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA, UID: "original-config"},
 		Spec:       secretCredentials(testTeamA),
@@ -89,16 +98,29 @@ func TestProviderConfigRevalidatesUIDAfterTrackingUsage(t *testing.T) {
 	c := newClient(t, pc, credentialSecret(testTeamA, "operator"))
 	obj := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "fixture-uid"}}
 	obj.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testProviderConfig, Name: testDefault})
-	reader := &changedConfigReader{Reader: c}
+	reader := &changedConfigReader{Reader: c, replaceAt: replaceAt, onReplace: func(ctx context.Context) {
+		assertUsageCount(t, ctx, c, usagesBeforeReplacement)
+	}}
 	fn := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", reader, "http://127.0.0.1:1", true)
-	if _, err := fn(context.Background(), c, obj); err == nil || !strings.Contains(err.Error(), "was replaced") {
+	if _, err := fn(t.Context(), c, obj); err == nil || !strings.Contains(err.Error(), "was replaced") {
 		t.Fatalf("setup with replaced config: %v", err)
+	}
+	assertUsageCount(t, t.Context(), c, 0)
+}
+
+func assertUsageCount(t *testing.T, ctx context.Context, c client.Client, want int) {
+	t.Helper()
+	usages := &namespacedv1beta1.ProviderConfigUsageList{}
+	if err := c.List(ctx, usages); err != nil || len(usages.Items) != want {
+		t.Fatalf("usage count = %d, want %d (%v)", len(usages.Items), want, err)
 	}
 }
 
 type changedConfigReader struct {
 	client.Reader
-	reads int
+	reads     int
+	replaceAt int
+	onReplace func(context.Context)
 }
 
 func (r *changedConfigReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -106,10 +128,34 @@ func (r *changedConfigReader) Get(ctx context.Context, key client.ObjectKey, obj
 		return err
 	}
 	r.reads++
-	if r.reads == 2 {
+	if r.reads == r.replaceAt {
+		r.onReplace(ctx)
 		obj.SetUID(types.UID("replacement-config"))
 	}
 	return nil
+}
+
+func TestTerminatingLegacyProviderConfigRetainsMatchingUsageWithPolicy(t *testing.T) {
+	pc := &clusterv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{
+		Name: testDefault, UID: "legacy-config", Finalizers: []string{"fixture-finalizer"},
+	}}
+	c := newClient(t, pc)
+	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "active-user"}}
+	req := xpv1.ResolutionPolicyRequired
+	mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault, Policy: &xpv1.Policy{Resolution: &req}})
+	if _, err := resolveLegacy(t.Context(), c, c, mg, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(t.Context(), pc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveLegacy(t.Context(), c, c, mg, true); err == nil || !strings.Contains(err.Error(), "is terminating") {
+		t.Fatalf("expected terminating ProviderConfig error, got %v", err)
+	}
+	usage := &clusterv1beta1.ProviderConfigUsage{}
+	if err := c.Get(t.Context(), client.ObjectKey{Name: string(mg.GetUID())}, usage); err != nil {
+		t.Fatalf("valid usage was withdrawn: %v", err)
+	}
 }
 
 func TestFilesystemCredentialsRejectSpecialAndOversizedFiles(t *testing.T) {

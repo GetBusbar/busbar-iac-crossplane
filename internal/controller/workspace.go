@@ -3,10 +3,12 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -21,15 +23,22 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	kexec "k8s.io/utils/exec"
 
+	clusterv1alpha1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
+	namespacedv1alpha1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
 const (
-	stateFilename    = "terraform.tfstate"
-	mainFilename     = "main.tf.json"
-	configKind       = "busbar_config"
-	hookKind         = "busbar_hook"
-	terraformNoInput = "-input=false"
+	virtualKeyKind       = "busbar_virtual_key"
+	configExternalName   = "config"
+	documentAttribute    = "document"
+	settingsAttribute    = "settings"
+	stateFilename        = "terraform.tfstate"
+	mainFilename         = "main.tf.json"
+	configKind           = "busbar_config"
+	hookKind             = "busbar_hook"
+	terraformNoInput     = "-input=false"
+	terraformResourceKey = "resource"
 )
 
 // WorkspaceStore generates and initializes synchronous Terraform workspaces.
@@ -95,6 +104,7 @@ func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretCli
 		return "", errors.New("cannot copy terraformed resource")
 	}
 	tr.SetName(terraformLabel(tr.GetName()))
+	clearOverlappingInitParameters(tr)
 	defer useEffectiveManagementPolicies(tr, s.flags.Enabled(feature.EnableBetaManagementPolicies))()
 	if !s.flags.Enabled(feature.EnableBetaManagementPolicies) {
 		clearSensitiveInit(tr)
@@ -111,35 +121,158 @@ func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretCli
 	if err != nil {
 		return "", err
 	}
-	if err := prepareState(ctx, producer, tr, setup.Version); err != nil {
+	if err := prepareState(ctx, producer); err != nil {
 		return "", err
 	}
 	return dir, writeMainTF(dir, producer)
 }
 
-func prepareState(ctx context.Context, producer *terraform.FileProducer, tr resource.Terraformed, version string) error { //nolint:gocyclo // validate the cached identity before resetting or seeding state
+func clearOverlappingInitParameters(tr resource.Terraformed) {
+	switch obj := tr.(type) {
+	case *clusterv1alpha1.Config:
+		clearExplicitForProviderFields(&obj.Spec.ForProvider, &obj.Spec.InitProvider)
+	case *namespacedv1alpha1.Config:
+		clearExplicitForProviderFields(&obj.Spec.ForProvider, &obj.Spec.InitProvider)
+	case *clusterv1alpha1.Hook:
+		clearExplicitForProviderFields(&obj.Spec.ForProvider, &obj.Spec.InitProvider)
+	case *namespacedv1alpha1.Hook:
+		clearExplicitForProviderFields(&obj.Spec.ForProvider, &obj.Spec.InitProvider)
+	case *clusterv1alpha1.VirtualKey:
+		clearExplicitForProviderFields(&obj.Spec.ForProvider, &obj.Spec.InitProvider)
+	case *namespacedv1alpha1.VirtualKey:
+		clearExplicitForProviderFields(&obj.Spec.ForProvider, &obj.Spec.InitProvider)
+	}
+}
+
+func clearExplicitForProviderFields(forProvider, initProvider any) {
+	explicit := reflect.ValueOf(forProvider).Elem()
+	initial := reflect.ValueOf(initProvider).Elem()
+	for i := range initial.NumField() {
+		field := explicit.FieldByName(initial.Type().Field(i).Name)
+		if k := field.Kind(); (k == reflect.Pointer || k == reflect.Map || k == reflect.Slice) && !field.IsNil() {
+			initial.Field(i).SetZero()
+		}
+	}
+}
+
+func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
+	tr := producer.Resource
 	path := filepath.Join(producer.Dir, stateFilename)
 	state, err := readState(path)
 	if err != nil {
 		return err
 	}
 	externalName := meta.GetExternalName(tr)
-	if tr.GetTerraformResourceType() == configKind && externalName != "" && externalName != "config" {
+	if tr.GetTerraformResourceType() == configKind && externalName != "" && externalName != configExternalName {
 		return errors.New("config adoption requires external-name: config")
 	}
-	if id := stateIdentity(state, tr.GetTerraformResourceType()); id != "" && (id == externalName || (externalName == "" && !meta.WasDeleted(tr))) {
+	if canReuseState(state, tr, externalName) {
 		return nil
 	}
 	state = tfjson.NewStateV4()
-	state.TerraformVersion = version
+	state.TerraformVersion = producer.Setup.Version
 	state.Lineage = string(tr.GetUID())
 	if err := writeJSON(path, state); err != nil {
 		return err
 	}
-	if externalName != "" && !meta.WasDeleted(tr) && !isReadOrDeleteOnly(tr) {
-		return producer.EnsureTFState(ctx, externalName)
+	return seedWorkspaceState(ctx, path, externalName, producer)
+}
+
+func seedWorkspaceState(ctx context.Context, path, externalName string, producer *terraform.FileProducer) error {
+	tr := producer.Resource
+	if externalName == "" || meta.WasDeleted(tr) || isReadOrDeleteOnly(tr) {
+		return nil
+	}
+	if err := producer.EnsureTFState(ctx, externalName); err != nil {
+		return err
+	}
+	if err := repairReconstructedState(path, producer); err != nil {
+		return errors.Join(err, os.Remove(path))
 	}
 	return nil
+}
+
+func canReuseState(state *tfjson.StateV4, tr resource.Terraformed, externalName string) bool {
+	id := stateIdentity(state, tr.GetTerraformResourceType())
+	return id != "" && (id == externalName || (externalName == "" && !meta.WasDeleted(tr)))
+}
+
+func repairReconstructedState(path string, producer *terraform.FileProducer) error {
+	tr := producer.Resource
+	kind := tr.GetTerraformResourceType()
+	recorded := tr.GetAnnotations()[appliedSensitiveDigestAnnotation]
+	if kind != virtualKeyKind && recorded == "" {
+		return nil
+	}
+	state, err := readState(path)
+	if err != nil {
+		return err
+	}
+	var attrs map[string]any
+	if err := tfjson.JSParser.Unmarshal(state.GetAttributes(), &attrs); err != nil {
+		return err
+	}
+	if kind == virtualKeyKind {
+		if !migrateSigV4Attributes(attrs) {
+			return nil
+		}
+	} else if !markSensitiveRotation(attrs, producer, recorded) {
+		return nil
+	}
+	raw, err := tfjson.JSParser.Marshal(attrs)
+	if err != nil {
+		return err
+	}
+	state.Resources[0].Instances[0].AttributesRaw = raw
+	return writeJSON(path, state)
+}
+
+func migrateSigV4Attributes(attrs map[string]any) bool {
+	// Upjet reads both cluster and local connection Secret references via
+	// GetSecretData and copies attribute.* keys into the reconstructed state.
+	public, hasPublic := attrs["aws_access_key_id"]
+	secret, hasSecret := attrs["aws_secret_access_key"]
+	if !hasPublic && !hasSecret {
+		return false
+	}
+	delete(attrs, "aws_access_key_id")
+	delete(attrs, "aws_secret_access_key")
+	if id, _ := attrs["issued_public_id"].(string); id == "" {
+		if hasPublic {
+			attrs["issued_public_id"] = public
+		}
+		if hasSecret {
+			attrs["issued_secret"] = secret
+		}
+		if issue, _ := attrs["issue"].(string); issue == "" {
+			attrs["issue"] = "sigv4"
+		}
+	}
+	return true
+}
+
+func markSensitiveRotation(attrs map[string]any, producer *terraform.FileProducer, recorded string) bool {
+	kind := producer.Resource.GetTerraformResourceType()
+	main := producer.BuildMainTF()[terraformResourceKey].(map[string]any)
+	instances := main[kind].(map[string]any)
+	desired := instances[producer.Resource.GetName()].(map[string]any)
+	attribute := sensitiveInputAttribute(kind)
+	value, ok := desired[attribute].(string)
+	if attribute == "" || !ok || sensitiveDigest(value) == recorded {
+		return false
+	}
+	attrs[attribute] = sensitiveRotationSentinel(value)
+	return true
+}
+
+// Keep the sentinel distinct even if the provider compares JSON structurally.
+func sensitiveRotationSentinel(desired string) string {
+	const key = "busbar.crossplane.io/pending-secret-rotation"
+	var object map[string]any
+	if json.Unmarshal([]byte(desired), &object) == nil && object[key] == true {
+		return `{"` + key + `":false}`
+	}
+	return `{"` + key + `":true}`
 }
 
 func stateIdentity(state *tfjson.StateV4, kind string) string {
@@ -186,7 +319,7 @@ func allowUnpublishedKeyDestroy(tr resource.Terraformed) (func() error, error) {
 	if err := tfjson.JSParser.Unmarshal(raw, &main); err != nil {
 		return nil, err
 	}
-	resources, _ := main["resource"].(map[string]any)
+	resources, _ := main[terraformResourceKey].(map[string]any)
 	instances, _ := resources[tr.GetTerraformResourceType()].(map[string]any)
 	params, _ := instances[terraformLabel(tr.GetName())].(map[string]any)
 	lifecycle, _ := params["lifecycle"].(map[string]any)
@@ -218,7 +351,7 @@ func readState(path string) (*tfjson.StateV4, error) {
 func writeMainTF(dir string, producer *terraform.FileProducer) error {
 	main := producer.BuildMainTF()
 	if isReadOrDeleteOnly(producer.Resource) {
-		resources := main["resource"].(map[string]any)
+		resources := main[terraformResourceKey].(map[string]any)
 		instances := resources[producer.Resource.GetTerraformResourceType()].(map[string]any)
 		params := instances[producer.Resource.GetName()].(map[string]any)
 		if err := fillRequiredReadParameters(producer.Config.TerraformResource.Schema, params); err != nil {
@@ -226,7 +359,7 @@ func writeMainTF(dir string, producer *terraform.FileProducer) error {
 		}
 	}
 	main["provider"] = terraformLiterals(main["provider"])
-	main["resource"] = terraformLiterals(main["resource"])
+	main[terraformResourceKey] = terraformLiterals(main[terraformResourceKey])
 	return writeJSON(filepath.Join(dir, mainFilename), main)
 }
 
@@ -242,7 +375,7 @@ func fillRequiredReadParameters(attributes map[string]*schema.Schema, params map
 			switch name {
 			case "kind":
 				params[name] = "tap"
-			case "document":
+			case documentAttribute:
 				params[name] = "{}"
 			default:
 				params[name] = "observe-only"
@@ -332,10 +465,27 @@ func initialize(ctx context.Context, executor kexec.Interface, dir, version stri
 	if err == nil {
 		args = append(args, "-upgrade")
 	}
-	if _, err := runTerraform(ctx, executor, dir, args...); err != nil {
-		return fmt.Errorf("initialize Terraform workspace: %w", err)
+	if output, err := runTerraform(ctx, executor, dir, args...); err != nil {
+		if cause := ctx.Err(); cause != nil {
+			return fmt.Errorf("initialize Terraform workspace: %w", cause)
+		}
+		return fmt.Errorf("initialize Terraform workspace: %s", initFailureCategory(string(output)))
 	}
 	return os.WriteFile(path, []byte(version), 0o600)
+}
+
+func initFailureCategory(output string) string {
+	diagnostic := strings.ToLower(output)
+	switch {
+	case strings.Contains(diagnostic, "no available releases match"), strings.Contains(diagnostic, "does not match configured version constraint"):
+		return "provider version does not match the required constraint"
+	case strings.Contains(diagnostic, "was not found in any of the search locations"), strings.Contains(diagnostic, "cannot search"), strings.Contains(diagnostic, "failed to find provider"):
+		return "provider plugin or filesystem mirror is missing or unavailable"
+	case strings.Contains(diagnostic, "failed to query available provider packages"), strings.Contains(diagnostic, "failed to install provider"):
+		return "provider plugin could not be installed"
+	default:
+		return "terraform init subprocess failed"
+	}
 }
 
 func runTerraform(ctx context.Context, executor kexec.Interface, dir string, args ...string) ([]byte, error) {
