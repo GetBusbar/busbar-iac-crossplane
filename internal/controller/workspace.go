@@ -163,10 +163,12 @@ func clearExplicitForProviderFields(forProvider, initProvider any) {
 	}
 }
 
+var errCorruptTerraformState = errors.New("corrupt terraform state")
+
 func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
 	tr := producer.Resource
 	path := filepath.Join(producer.Dir, stateFilename)
-	state, err := readState(path)
+	state, err := readOrResetState(path)
 	if err != nil {
 		return err
 	}
@@ -356,6 +358,17 @@ func allowUnpublishedKeyDestroy(tr resource.Terraformed) (func() error, error) {
 	}, nil
 }
 
+func readOrResetState(path string) (*tfjson.StateV4, error) {
+	state, err := readState(path)
+	if errors.Is(err, errCorruptTerraformState) {
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return nil, errors.Join(err, rmErr)
+		}
+		return tfjson.NewStateV4(), nil
+	}
+	return state, err
+}
+
 func readState(path string) (*tfjson.StateV4, error) {
 	state := tfjson.NewStateV4()
 	data, err := os.ReadFile(path) //nolint:gosec // path is the state file of the managed resource's UID workspace
@@ -365,7 +378,10 @@ func readState(path string) (*tfjson.StateV4, error) {
 	if err != nil {
 		return nil, err
 	}
-	return state, tfjson.JSParser.Unmarshal(data, state)
+	if err := tfjson.JSParser.Unmarshal(data, state); err != nil {
+		return nil, fmt.Errorf("%w: %w", errCorruptTerraformState, err)
+	}
+	return state, nil
 }
 
 func writeMainTF(dir string, producer *terraform.FileProducer) error {

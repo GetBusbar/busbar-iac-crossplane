@@ -1153,4 +1153,30 @@ func TestSeedWorkspaceStateRemovesPartialStateOnFailure(t *testing.T) {
 	if err := prepareState(t.Context(), producer); err != nil {
 		t.Fatalf("subsequent prepareState failed after cleanup: %v", err)
 	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareState(t.Context(), producer); err != nil {
+		t.Fatalf("prepareState failed to recover pre-existing corrupt state: %v", err)
+	}
+	if state, err := readState(path); err != nil || stateIdentity(state, virtualKeyKind) != recordedID {
+		t.Fatalf("rebuilt state missing identity after corrupt reset: err=%v id=%q", err, stateIdentity(state, virtualKeyKind))
+	}
+}
+
+func TestObserveLateInitializeAdoptsMissingSpecFields(t *testing.T) {
+	obj := &cluster.Hook{ObjectMeta: metav1.ObjectMeta{Name: "late-init-hook", UID: uuid.NewUUID()}}
+	obj.SetManagementPolicies(xpv1.ManagementPolicies{xpv1.ManagementActionObserve, xpv1.ManagementActionLateInitialize})
+	meta.SetExternalName(obj, recordedID)
+	external := &externalClient{configuration: config.GetProvider().Resources[hookKind], managementPoliciesEnabled: true}
+	got, err := external.importedObservation(obj, []byte(`{"name":"recorded-id","module":"audit-plugin","kind":"tap","priority":7}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ResourceExists || !got.ResourceUpToDate || !got.ResourceLateInitialized {
+		t.Fatalf("expected ResourceLateInitialized=true, got %+v", got)
+	}
+	if obj.Spec.ForProvider.Module == nil || *obj.Spec.ForProvider.Module != "audit-plugin" {
+		t.Fatalf("expected module late-initialized to audit-plugin, got %v", obj.Spec.ForProvider.Module)
+	}
 }
