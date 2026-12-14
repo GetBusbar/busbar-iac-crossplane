@@ -60,7 +60,7 @@ func lifecycleReplacements(scope string) []replacement {
 	replacements := []replacement{
 		{virtualKeyTypes, "Immutable; changing it replaces the key.", "Immutable; replace the managed resource to change it.", 30},
 		{virtualKeyTypes, "Immutable; changing them replaces the key.", "Immutable; replace the managed resource to change them.", 6},
-		{hookTypes, "changing it replaces the hook", "replace the managed resource to change it", 6},
+		{hookTypes, "Immutable grant; changing it replaces the hook.", "Immutable grant; replace the managed resource to change it.", 6},
 		{hookTypes, "Changing the grant replaces the hook.", "Replace the managed resource to change the grant.", 12},
 		{hookTypes, "revokes access by replacing the hook.", "revokes access; replace the managed resource to change it.", 12},
 		{hookTypes, "changing them replaces the hook", "replace the managed resource to change them", 1},
