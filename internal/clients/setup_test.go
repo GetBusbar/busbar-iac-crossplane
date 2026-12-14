@@ -122,7 +122,7 @@ func TestSetupClusterScopedProviderConfig(t *testing.T) {
 
 func TestSetupClusterScopedErrors(t *testing.T) {
 	withRef := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey}}
-	withRef.SetProviderConfigReference(&xpv1.Reference{Name: "missing"})
+	withRef.SetProviderConfigReference(&xpv1.Reference{Name: testMissing})
 	for name, tc := range map[string]struct {
 		mg   resource.Managed
 		want string

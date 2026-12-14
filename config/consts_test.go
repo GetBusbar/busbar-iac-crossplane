@@ -10,4 +10,8 @@ const (
 	testFieldName       = "name"
 	testHook            = "hook"
 	testRedactor        = "redactor"
+	testIssueSigV4      = "sigv4"
+	testIssueOther      = "other"
+	testForProvider     = "forProvider"
+	testInitProvider    = "initProvider"
 )

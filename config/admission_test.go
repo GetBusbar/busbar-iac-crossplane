@@ -160,8 +160,8 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 		}{
 			{
 				resource:  "virtualkeys",
-				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "expiresIn": "90d", "issue": "sigv4", "labels": map[string]any{"team": "core"}},
-				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "expiresIn": "30d", "issue": "other", "labels": map[string]any{"team": "edge"}},
+				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "expiresIn": "90d", "issue": testIssueSigV4, "labels": map[string]any{"team": "core"}},
+				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "expiresIn": "30d", "issue": testIssueOther, "labels": map[string]any{"team": "edge"}},
 				mutable:   map[string]any{"group": "engineering", "enabled": false},
 			},
 			{
@@ -198,7 +198,7 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 					t.Fatalf("want rejection %q, got %v", want, errs)
 				}
 
-				spec := map[string]any{"managementPolicies": []any{"*"}, "forProvider": tc.original}
+				spec := map[string]any{"managementPolicies": []any{"*"}, testForProvider: tc.original}
 				if tc.resource == "virtualkeys" {
 					ref := map[string]any{testFieldName: "connection"}
 					cluster := group == testClusterGroup
@@ -216,7 +216,7 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 						validate(spec, nil, secretRequired)
 					}
 					spec[refField] = ref
-					validate(map[string]any{"managementPolicies": []any{"Observe"}, "forProvider": map[string]any{}}, nil, "")
+					validate(map[string]any{"managementPolicies": []any{"Observe"}, testForProvider: map[string]any{}}, nil, "")
 				}
 
 				validate(spec, nil, "")
@@ -224,11 +224,11 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 				updated := maps.Clone(spec)
 				mutable := maps.Clone(tc.original)
 				maps.Copy(mutable, tc.mutable)
-				updated["forProvider"] = mutable
+				updated[testForProvider] = mutable
 				validate(updated, spec, "")
 
 				for name, value := range tc.immutable {
-					for _, branch := range []string{"forProvider", "initProvider"} {
+					for _, branch := range []string{testForProvider, testInitProvider} {
 						oldSpec := maps.Clone(spec)
 						oldSpec[branch] = tc.original
 						newSpec := maps.Clone(oldSpec)
@@ -236,14 +236,14 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 						changed[name] = value
 						newSpec[branch] = changed
 						validate(newSpec, oldSpec, name+" is immutable")
-						if branch == "initProvider" {
+						if branch == testInitProvider {
 							delete(changed, name)
 							validate(newSpec, oldSpec, name+" is immutable")
 							validate(oldSpec, newSpec, name+" is immutable")
 						}
 					}
 					added := maps.Clone(spec)
-					added["initProvider"] = map[string]any{name: tc.original[name]}
+					added[testInitProvider] = map[string]any{name: tc.original[name]}
 					want := initialImmutable
 					if name == "issue" {
 						want = "issue is immutable"
@@ -264,7 +264,7 @@ func TestPackagedVirtualKeySigV4Migration(t *testing.T) {
 		t.Run(group, func(t *testing.T) {
 			structural := structuralSchema(t, servedSchema(t, group+"_virtualkeys", "v1alpha1"))
 			validator := schemacel.NewValidator(structural, true, 1_000_000)
-			for _, branch := range []string{"forProvider", "initProvider"} {
+			for _, branch := range []string{testForProvider, testInitProvider} {
 				t.Run(branch, func(t *testing.T) {
 					object := func(issue string, status map[string]any) map[string]any {
 						ref := map[string]any{testFieldName: "connection"}
@@ -273,11 +273,11 @@ func TestPackagedVirtualKeySigV4Migration(t *testing.T) {
 						}
 						spec := map[string]any{
 							"managementPolicies":         []any{"*"},
-							"forProvider":                map[string]any{testFieldName: "checkout"},
+							testForProvider:              map[string]any{testFieldName: "checkout"},
 							"writeConnectionSecretToRef": ref,
 						}
 						if issue != "" {
-							if branch == "initProvider" {
+							if branch == testInitProvider {
 								spec[branch] = map[string]any{}
 							}
 							spec[branch].(map[string]any)["issue"] = issue
@@ -294,16 +294,16 @@ func TestPackagedVirtualKeySigV4Migration(t *testing.T) {
 						oldStatus           map[string]any
 						allow               bool
 					}{
-						{"legacy migration", "", "sigv4", issued, true},
-						{"unchanged after migration", "sigv4", "sigv4", issued, true},
-						{"migration cannot change issue", "sigv4", "other", issued, false},
-						{"migration cannot remove issue", "sigv4", "", issued, false},
-						{"missing old status", "", "sigv4", nil, false},
-						{"missing old atProvider", "", "sigv4", map[string]any{}, false},
-						{"missing old public ID", "", "sigv4", map[string]any{"atProvider": map[string]any{}}, false},
-						{"empty old public ID", "", "sigv4", publicID(""), false},
-						{"legacy migration cannot select another kind", "", "other", issued, false},
-						{"another kind cannot migrate", "other", "sigv4", issued, false},
+						{"legacy migration", "", testIssueSigV4, issued, true},
+						{"unchanged after migration", testIssueSigV4, testIssueSigV4, issued, true},
+						{"migration cannot change issue", testIssueSigV4, testIssueOther, issued, false},
+						{"migration cannot remove issue", testIssueSigV4, "", issued, false},
+						{"missing old status", "", testIssueSigV4, nil, false},
+						{"missing old atProvider", "", testIssueSigV4, map[string]any{}, false},
+						{"missing old public ID", "", testIssueSigV4, map[string]any{"atProvider": map[string]any{}}, false},
+						{"empty old public ID", "", testIssueSigV4, publicID(""), false},
+						{"legacy migration cannot select another kind", "", testIssueOther, issued, false},
+						{"another kind cannot migrate", testIssueOther, testIssueSigV4, issued, false},
 					} {
 						t.Run(tc.name, func(t *testing.T) {
 							// A public ID in the new object must never authorize the transition.

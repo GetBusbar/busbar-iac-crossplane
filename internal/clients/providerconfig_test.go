@@ -23,6 +23,8 @@ import (
 	namespacedv1beta1 "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/v1beta1"
 )
 
+const testMissing = testMissing
+
 func TestClusterProviderConfigDrainRequiresExactDeletingIdentity(t *testing.T) {
 	pc := &namespacedv1beta1.ClusterProviderConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: testShared},
@@ -56,7 +58,7 @@ func TestChangingProviderConfigReferenceClearsOldUsage(t *testing.T) {
 	}
 	target := &namespacedv1beta1.ClusterProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testShared}}
 	for _, ref := range []xpv1.ProviderConfigReference{
-		{Kind: testProviderConfig, Name: "missing"},
+		{Kind: testProviderConfig, Name: testMissing},
 		{Kind: testClusterProviderConfig, Name: testShared},
 		{Kind: "ProviderConfgi", Name: testDefault},
 	} {
@@ -182,7 +184,7 @@ func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertLabel(t, usage, mg, testProviderConfig)
-		mg.SetProviderConfigReference(&xpv1.Reference{Name: "missing"})
+		mg.SetProviderConfigReference(&xpv1.Reference{Name: testMissing})
 		if _, err := resolveLegacy(ctx, c, c, mg, true); err == nil {
 			t.Fatal("missing config accepted")
 		}
@@ -213,7 +215,7 @@ func TestLongProviderConfigNamesTrackAndClearUsage(t *testing.T) {
 				t.Fatalf("modern usage = %#v (%v)", usage, err)
 			}
 			assertLabel(t, usage, mg, tc.kind)
-			mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Name: "missing", Kind: tc.kind})
+			mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Name: testMissing, Kind: tc.kind})
 			if _, _, err := resolveModern(ctx, c, c, mg, true); err == nil {
 				t.Fatal("missing config accepted")
 			}
@@ -267,7 +269,7 @@ func TestTerminatingLegacyProviderConfigDeletionPolicy(t *testing.T) {
 
 func TestTerminatingProviderConfigRequiresExistingUsage(t *testing.T) {
 	for _, scope := range []string{"legacy", "namespaced", "shared"} {
-		for _, binding := range []string{"missing", "stale reference", "stale UID", "unbound", "matching", "termination during registration"} {
+		for _, binding := range []string{testMissing, "stale reference", "stale UID", "unbound", "matching", "termination during registration"} {
 			t.Run(scope+"/"+binding, func(t *testing.T) {
 				ctx := t.Context()
 				var pc, other, usage client.Object
@@ -310,7 +312,7 @@ func TestTerminatingProviderConfigRequiresExistingUsage(t *testing.T) {
 				c := newClient(t, pc, other)
 				key := client.ObjectKey{Namespace: mg.GetNamespace(), Name: string(mg.GetUID())}
 				setRef(pc.GetName())
-				if binding != "missing" && binding != "termination during registration" {
+				if binding != testMissing && binding != "termination during registration" {
 					if binding == "stale reference" {
 						setRef(other.GetName())
 					}
@@ -350,7 +352,7 @@ func TestTerminatingProviderConfigRequiresExistingUsage(t *testing.T) {
 				} else if err == nil || !strings.Contains(err.Error(), "is terminating") {
 					t.Fatalf("terminating ProviderConfig accepted an unrelated usage: %v", err)
 				}
-				if binding == "missing" || binding == "stale reference" || binding == "termination during registration" {
+				if binding == testMissing || binding == "stale reference" || binding == "termination during registration" {
 					if err := c.Get(ctx, key, usage); !apierrors.IsNotFound(err) {
 						t.Fatalf("unexpected usage after rejected resolution: %v", err)
 					}

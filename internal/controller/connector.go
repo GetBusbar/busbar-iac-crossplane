@@ -30,7 +30,11 @@ import (
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
-const terraformImport = "import"
+const (
+	terraformImport = "import"
+	terraformApply  = "apply"
+	terraformNoLock = "-lock=false"
+)
 
 func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.SetupFn, cfg *config.Resource, opts ...upjet.Option) managed.ExternalConnector {
 	return managed.ExternalConnectorFn(func(ctx context.Context, mg xpresource.Managed) (managed.ExternalClient, error) {
@@ -137,9 +141,9 @@ func (e *externalClient) observeImport(ctx context.Context, tr resource.Terrafor
 				return managed.ExternalObservation{}, err
 			}
 		}
-		args = []string{terraformImport, terraformNoInput, "-lock=false", tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
+		args = []string{terraformImport, terraformNoInput, terraformNoLock, tr.GetTerraformResourceType() + "." + terraformLabel(tr.GetName()), id}
 	} else {
-		args = []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
+		args = []string{terraformApply, "-refresh-only", "-auto-approve", terraformNoInput, terraformNoLock, "-json"}
 	}
 	absent, err := e.runObservation(ctx, dir, args)
 	if err != nil || absent {

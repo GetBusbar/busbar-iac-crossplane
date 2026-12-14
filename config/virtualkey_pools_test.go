@@ -119,7 +119,7 @@ func TestVirtualKeyPoolsSerialization(t *testing.T) {
 							t.Fatal(err)
 						}
 						for field, values := range map[string]map[string]any{
-							"forProvider": document.Spec.ForProvider, "initProvider": document.Spec.InitProvider, "atProvider": document.Status.AtProvider,
+							testForProvider: document.Spec.ForProvider, testInitProvider: document.Spec.InitProvider, "atProvider": document.Status.AtProvider,
 						} {
 							t.Run(field, func(t *testing.T) { assertPoolValue(t, values, "allowedPools", tc.want) })
 						}

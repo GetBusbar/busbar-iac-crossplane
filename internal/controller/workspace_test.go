@@ -41,6 +41,8 @@ import (
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
 )
 
+const testProviderSource = "getbusbar/busbar"
+
 func TestTerraformLiteralRoundTrip(t *testing.T) {
 	for _, literal := range []string{
 		`${file("/fixture")}`,
@@ -68,7 +70,7 @@ func TestConfigWorkspaceStartsWithoutSyntheticResource(t *testing.T) {
 		obj := &cluster.Config{ObjectMeta: metav1.ObjectMeta{Name: "2.config", UID: uuid.NewUUID()}}
 		meta.SetExternalName(obj, identity)
 		t.Cleanup(func() { _ = store.Remove(obj) })
-		setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+		setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 		cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
 		if _, err := store.Workspace(context.Background(), nil, obj, setup, cfg); err != nil {
 			t.Fatal(err)
@@ -145,7 +147,7 @@ func TestWorkspaceStateUsesExternalIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
-			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 			if _, err := store.Workspace(t.Context(), nil, obj, setup, cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +233,7 @@ func TestDeletionRecoversAndRechecksExternalIdentity(t *testing.T) {
 func importFixture(t *testing.T, address string, action exectest.FakeAction) exectest.FakeCommandAction {
 	t.Helper()
 	return func(command string, args ...string) kexec.Cmd {
-		want := []string{terraformImport, terraformNoInput, "-lock=false", address, recordedID}
+		want := []string{terraformImport, terraformNoInput, terraformNoLock, address, recordedID}
 		if command != "terraform" || !slices.Equal(args, want) {
 			t.Fatalf("import command = %s %v, want terraform %v", command, args, want)
 		}
@@ -385,7 +387,7 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				t.Cleanup(func() { _ = store.Remove(obj) })
 
 				cfg := config.GetProvider().Resources[kind]
-				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 				dir := workspaceDir(obj)
 				path := filepath.Join(dir, stateFilename)
 				prepare := func() {
@@ -441,7 +443,7 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 					importFixture(t, kind+"."+obj.GetName(), persistObservation(imported)),
 					func(command string, args ...string) kexec.Cmd {
-						want := []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
+						want := []string{terraformApply, "-refresh-only", "-auto-approve", terraformNoInput, terraformNoLock, "-json"}
 						if command != "terraform" || !slices.Equal(args, want) {
 							t.Fatalf("refresh command = %s %v", command, args)
 						}
@@ -516,8 +518,8 @@ func TestTerraformObservationDiagnostics(t *testing.T) {
 		cancelCtx bool
 	}{
 		{"deadline", terraformImport, context.DeadlineExceeded, "import failed: context deadline exceeded", false},
-		{"canceled", "apply", context.Canceled, "refresh failed: context canceled", true},
-		{"gateway", "apply", exectest.FakeExitError{Status: 1}, "refresh failed (exit status 1): gateway error", false},
+		{"canceled", terraformApply, context.Canceled, "refresh failed: context canceled", true},
+		{"gateway", terraformApply, exectest.FakeExitError{Status: 1}, "refresh failed (exit status 1): gateway error", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -570,7 +572,7 @@ func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.
 	t.Cleanup(func() { _ = store.Remove(obj) })
 	executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 		func(command string, args ...string) kexec.Cmd {
-			want := []string{"apply", "-refresh-only", "-auto-approve", terraformNoInput, "-lock=false", "-json"}
+			want := []string{terraformApply, "-refresh-only", "-auto-approve", terraformNoInput, terraformNoLock, "-json"}
 			if command != "terraform" || !slices.Equal(args, want) {
 				t.Fatalf("expected refresh, got %s %v", command, args)
 			}
@@ -585,7 +587,7 @@ func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.
 	cfg := config.GetProvider().Resources[hookKind]
 	upstream := upjet.NewConnector(fake.NewClientBuilder().Build(), workspaceWithExecutor{store, executor},
 		func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
-			return terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}, nil
+			return terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}, nil
 		}, cfg)
 	base, err := upstream.Connect(t.Context(), obj)
 	if err != nil {
@@ -664,7 +666,7 @@ func TestVirtualKeyRevokesWhenCredentialPersistenceFails(t *testing.T) {
 			defer cancel()
 			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
 			t.Cleanup(func() { _ = store.Remove(obj) })
-			setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: "getbusbar/busbar"}}
+			setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
 			executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 				func(command string, args ...string) kexec.Cmd {
