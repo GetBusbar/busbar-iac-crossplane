@@ -87,10 +87,17 @@ func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opt
 		}
 		usages.Items = items
 	case *namespaced.ProviderConfigUsageList:
+		if kind == "" {
+			if c.scoped {
+				kind = namespaced.ProviderConfigKind
+			} else {
+				kind = namespaced.ClusterProviderConfigKind
+			}
+		}
 		items := usages.Items[:0]
 		for i := range usages.Items {
 			ref := usages.Items[i].GetProviderConfigReference()
-			if ref.Name == name && (kind == "" || kind == ref.Kind) {
+			if ref.Name == name && ref.Kind == kind {
 				items = append(items, usages.Items[i])
 			}
 		}
