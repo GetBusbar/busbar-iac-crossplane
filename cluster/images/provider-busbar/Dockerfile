@@ -20,9 +20,18 @@ FROM --platform=$BUILDPLATFORM alpine:3.23.4 AS terraform-download
 ARG TERRAFORM_VERSION
 ARG TARGETOS
 ARG TARGETARCH
+ARG TERRAFORM_SHA256_LINUX_AMD64=c0ed7bc32ee52ae255af9982c8c88a7a4c610485cf1d55feeb037eab75fa082c
+ARG TERRAFORM_SHA256_LINUX_ARM64=f4b4ad7c6b6088960a667e34495cae490fb072947a9ff266bf5929f5333565e4
 
 ADD https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_${TARGETOS}_${TARGETARCH}.zip /tmp/terraform.zip
-RUN mkdir -p /out \
+RUN set -eu \
+  && case "${TARGETOS}/${TARGETARCH}" in \
+    linux/amd64) expected="${TERRAFORM_SHA256_LINUX_AMD64}" ;; \
+    linux/arm64) expected="${TERRAFORM_SHA256_LINUX_ARM64}" ;; \
+    *) echo "unsupported Terraform target ${TARGETOS}/${TARGETARCH}" >&2; exit 1 ;; \
+  esac \
+  && printf '%s  /tmp/terraform.zip\n' "${expected}" | sha256sum -c - \
+  && mkdir -p /out \
   && unzip /tmp/terraform.zip terraform -d /out \
   && chmod 0755 /out/terraform
 
