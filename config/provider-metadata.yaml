@@ -9,7 +9,7 @@ resources:
             - name: running
               manifest: |-
                 {
-                  "document": "${jsonencode({\n    config = {\n      models = {\n        \"claude-sonnet\" = { provider = \"anthropic\", max_concurrent = 8, max_requests = -1 }\n      }\n      providers = {\n        anthropic = { api_key = { env = \"ANTHROPIC_API_KEY\" } }\n      }\n      \"identity-providers\" = {\n        \"admin-tokens\" = { module = \"admin-tokens\", token = { env = \"BUSBAR_ADMIN_TOKEN\" } }\n      }\n      auth = {\n        chain      = [\"keys\"]\n        admin_auth = [\"admin-tokens\"]\n      }\n    }\n    providers = {\n      anthropic = { protocol = \"anthropic\", base_url = \"https://api.anthropic.com\" }\n    }\n  })}"
+                  "document": "${jsonencode({\n    config = {\n      config_version = 1\n      pools = {\n        models = {\n          \"claude-sonnet\" = { provider = \"anthropic\", max_concurrent = 8, max_requests = -1 }\n        }\n      }\n      providers = {\n        anthropic = { api_key = { env = \"ANTHROPIC_API_KEY\" } }\n      }\n      \"identity-providers\" = {\n        \"admin-tokens\" = { module = \"admin-tokens\", settings = { sha256 = \"$${BUSBAR_ADMIN_TOKEN_SHA256}\" } }\n      }\n      auth = {\n        chain      = [\"keys\"]\n        admin_auth = [\"admin-tokens\"]\n      }\n    }\n    providers = {\n      anthropic = { protocol = \"anthropic\", base_url = \"https://api.anthropic.com\" }\n    }\n  })}"
                 }
         argumentDocs:
             config_version: (Number) Records the gateway's durable config_generation on both apply and refresh. Apply reads it from the response ETag or GET /config, and uses the readback version on older gateways that omit config_generation.

@@ -91,7 +91,7 @@ func newConfigSecretReader(t *testing.T, document string) *configSecretReader {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testConfigSecretName, Namespace: testDefault}, Data: map[string][]byte{testDocumentKey: []byte(document), testOverride: []byte(`{"config":{"providers":{},"models":{},"pools":{}}}`)}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: testConfigSecretName, Namespace: testDefault}, Data: map[string][]byte{testDocumentKey: []byte(document), testOverride: []byte(`{"config":{"config_version":1,"providers":{},"pools":{"models":{}}}}`)}}
 	return &configSecretReader{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build()}
 }
 func (r *configSecretReader) GetSecretData(ctx context.Context, ref *xpv1.SecretReference) (map[string][]byte, error) {
@@ -114,8 +114,8 @@ func (r *configSecretReader) GetSecretValue(ctx context.Context, sel xpv1.Secret
 	return value, nil
 }
 func TestWorkspaceConfigSecretReferences(t *testing.T) {
-	document := `{"config":{"providers":{},"models":{}}}`
-	override := `{"config":{"providers":{},"models":{},"pools":{}}}`
+	document := `{"config":{"config_version":1,"providers":{},"pools":{}}}`
+	override := `{"config":{"config_version":1,"providers":{},"pools":{"models":{}}}}`
 	for _, scope := range []string{testScopeCluster, testScopeNamespaced} {
 		for _, mode := range []string{testForProvider, testInitOnly, testOverride} {
 			t.Run(scope+"/"+mode, func(t *testing.T) {
