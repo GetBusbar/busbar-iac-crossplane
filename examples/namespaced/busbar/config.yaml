@@ -6,7 +6,7 @@ metadata:
 stringData:
   # Replace this minimal document with your complete gateway configuration.
   document: |
-    {"config":{"providers":{},"models":{},"pools":{}}}
+    {"config":{"config_version":1,"providers":{},"pools":{"models":{}}}}
 ---
 apiVersion: busbar.busbar.m.crossplane.io/v1alpha1
 kind: Config
