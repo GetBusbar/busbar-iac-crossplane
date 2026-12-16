@@ -673,6 +673,61 @@ func TestHookDeleteWithManagementPoliciesDisabled(t *testing.T) {
 	}
 }
 
+func TestDeletedNeverCreatedResourceSkipsProviderConfig(t *testing.T) {
+	denied := errors.New("namespace is not permitted")
+	for _, tc := range []struct {
+		name         string
+		externalName string
+		pending      bool
+		deleted      bool
+		wantSetup    bool
+	}{
+		{"deleted without external name", "", false, true, false},
+		{"deleted with external name", recordedID, false, true, true},
+		{"deleted with pending create", "", true, true, true},
+		{"live without external name", "", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{
+				Name: "key", Namespace: "team-a", UID: uuid.NewUUID(),
+			}}
+			if tc.deleted {
+				now := metav1.Now()
+				obj.SetDeletionTimestamp(&now)
+			}
+			if tc.externalName != "" {
+				meta.SetExternalName(obj, tc.externalName)
+			}
+			if tc.pending {
+				meta.AddAnnotations(obj, map[string]string{meta.AnnotationKeyExternalCreatePending: "2026-01-01T00:00:00Z"})
+			}
+			called := false
+			setup := func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
+				called = true
+				return terraform.Setup{}, denied
+			}
+			connector := NewConnector(fake.NewClientBuilder().Build(), nil, setup, nil)
+			external, err := connector.Connect(t.Context(), obj)
+			if called != tc.wantSetup {
+				t.Fatalf("setup called = %t, want %t", called, tc.wantSetup)
+			}
+			if tc.wantSetup {
+				if !errors.Is(err, denied) {
+					t.Fatalf("Connect error = %v, want %v", err, denied)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			observation, err := external.Observe(t.Context(), obj)
+			if err != nil || observation.ResourceExists {
+				t.Fatalf("Observe = %+v, %v; want absent resource", observation, err)
+			}
+		})
+	}
+}
+
 func assertPreventDestroy(t *testing.T, tr resource.Terraformed, want bool) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(workspaceDir(tr), mainFilename))

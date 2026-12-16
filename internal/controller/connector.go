@@ -52,6 +52,9 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 		if tr, ok := mg.(resource.Terraformed); ok && meta.WasDeleted(mg) && tr.GetTerraformResourceType() == configKind {
 			return &managed.NopClient{}, nil
 		}
+		if neverCreated(mg) {
+			return &managed.NopClient{}, nil
+		}
 		ts, err := setup(ctx, kube, mg)
 		if err != nil {
 			return nil, err
@@ -72,6 +75,13 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 			managementPoliciesEnabled: store.flags.Enabled(feature.EnableBetaManagementPolicies),
 		}, nil
 	})
+}
+
+// A deleted resource with no external name and no create attempt never reached
+// the gateway, so its finalizer must not depend on provider config access.
+func neverCreated(mg xpresource.Managed) bool {
+	return meta.WasDeleted(mg) && meta.GetExternalName(mg) == "" &&
+		mg.GetAnnotations()[meta.AnnotationKeyExternalCreatePending] == ""
 }
 
 type externalClient struct {
