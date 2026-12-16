@@ -227,27 +227,20 @@ fn go_check_reads_the_shared_go_archive() {
 }
 
 #[test]
-fn protected_include_pins_each_check_to_its_protected_pool() {
+fn jobs_use_base_runner_tags_without_protected_suffix() {
     let pipeline = ci();
-    assert!(pipeline.contains("local: .gitlab/ci/protected-unix-guard.yml"));
-    assert!(pipeline.contains(
-        r#"if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE != "merge_request_event"'"#
-    ));
-    let protected = read(".gitlab/ci/protected-unix-guard.yml");
-    for (job, tag) in [
-        ("go-check", "native-protected"),
-        ("ci-checks", "native-protected"),
-        ("ci-pool-tags", "nix-protected"),
-    ] {
-        assert!(protected.contains(&format!("\n{job}:\n  tags: [\"{tag}\"]")));
-        let header = format!("\n{job}:\n");
-        let root_job = pipeline
-            .split_once(header.as_str())
-            .unwrap()
-            .1
-            .lines()
-            .take_while(|line| line.is_empty() || line.starts_with(' '))
-            .collect::<Vec<_>>();
-        assert!(root_job.iter().all(|line| !line.starts_with("  tags:")));
+    assert!(!pipeline.contains("protected-unix-guard.yml"));
+    assert!(!repo().join(".gitlab/ci/protected-unix-guard.yml").exists());
+    assert!(!pipeline.contains("BUSBAR_POOL_SUFFIX"));
+    for line in pipeline.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("tags:") {
+            assert!(
+                !trimmed.contains("-protected"),
+                "retired -protected runner tag found: {line}"
+            );
+        }
     }
+    assert!(pipeline.contains(".native-check:\n  tags: [\"native\"]"));
+    assert!(pipeline.contains(".unix-check:\n  tags: [\"nix\"]"));
 }

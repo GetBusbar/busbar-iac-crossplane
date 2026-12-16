@@ -1,7 +1,0 @@
-# The protected-ref include pins every check job to its protected runner pool.
-go-check:
-  tags: ["native-protected"]
-ci-checks:
-  tags: ["native-protected"]
-ci-pool-tags:
-  tags: ["nix-protected"]

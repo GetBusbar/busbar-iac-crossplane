@@ -25,9 +25,7 @@ variables:
   CACHE_POLICY: pull # busbar-ci templates/cache.yml: every pipeline reads the go archive; only the dev pipeline (workflow) writes it
   CACHE_SCOPE: ""
 
-# These templates supply the ordinary check pools. The protected-ref include
-# sets literal tags on each concrete job, which take precedence over these
-# inherited tags. The protected jobs therefore have no group-variable fallback.
+# Runner class templates for ordinary check jobs (base tags only; no -protected suffix).
 .native-check:
   tags: ["native"]
 
@@ -83,9 +81,6 @@ ci-pool-tags:
     - sh scripts/check-runner-tag.sh nix
 
 include:
-  - local: .gitlab/ci/protected-unix-guard.yml
-    rules:
-      - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE != "merge_request_event"'
   - project: example-private/busbar-ci
     ref: main
     file: templates/cache.yml # .trusted-go-cache: the shared go archive go-check extends
@@ -93,7 +88,7 @@ include:
 # Scrubbed one-way GitHub mirror (GetBusbar public org only, fail-closed; OpenBao ci-kv role github-mirror / github-mirror-tag).
 mirror:
   stage: check
-  tags: [native-protected]
+  tags: [native]
   timeout: 6h
   needs: []
   cache: []
