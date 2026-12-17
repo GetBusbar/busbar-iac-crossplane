@@ -588,7 +588,7 @@ func (nopSecretClient) GetSecretValue(context.Context, xpv1.SecretKeySelector) (
 }
 
 func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.T) {
-	obj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "ranker", UID: uuid.NewUUID()}}
+	obj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: "ranker", UID: uuid.NewUUID()}}
 	obj.SetManagementPolicies(xpv1.ManagementPolicies{})
 	obj.SetConditions(xpv1.Available())
 	meta.SetExternalName(obj, recordedID)

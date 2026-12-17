@@ -231,28 +231,32 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 		return obs, err
 	}
 	if !isReadOrDeleteOnly(mg) {
-		obs, err := e.ExternalClient.Observe(ctx, mg)
-		if err != nil {
-			cleanupOrphanWorkspace(e.store, mg)
-			return obs, err
-		}
-		if obs.ResourceExists && meta.GetExternalName(mg) != "" && mg.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
-			if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
-				return obs, fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
-			}
-		}
-		if obs.ResourceExists && obs.ResourceUpToDate {
-			if err := e.recordAppliedSensitiveDigest(ctx, mg); err != nil {
-				return obs, err
-			}
-		}
-		return obs, nil
+		return e.observeManaged(ctx, mg)
 	}
 	obs, err := e.observeImport(ctx, tr)
 	if err != nil {
 		cleanupOrphanWorkspace(e.store, mg)
 	}
 	return obs, err
+}
+
+func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
+	obs, err := e.ExternalClient.Observe(ctx, mg)
+	if err != nil {
+		cleanupOrphanWorkspace(e.store, mg)
+		return obs, err
+	}
+	if obs.ResourceExists && meta.GetExternalName(mg) != "" && mg.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
+		if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
+			return obs, fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
+		}
+	}
+	if obs.ResourceExists && obs.ResourceUpToDate {
+		if err := e.recordAppliedSensitiveDigest(ctx, mg); err != nil {
+			return obs, err
+		}
+	}
+	return obs, nil
 }
 
 func (e *externalClient) observeDeletion(ctx context.Context, tr resource.Terraformed) (managed.ExternalObservation, error) {

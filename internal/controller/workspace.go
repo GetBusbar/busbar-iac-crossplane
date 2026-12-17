@@ -108,39 +108,41 @@ func terraformOutputFilter(setup terraform.Setup, extraSecrets ...string) func(s
 	}
 }
 
-func collectRedactionVariants(setup terraform.Setup, extraSecrets []string) []string {
-	seen := make(map[string]struct{})
-	add := func(s string) {
-		if s == "" {
-			return
-		}
-		seen[s] = struct{}{}
+func addRedactionEncodings(seen map[string]struct{}, literal string) {
+	if literal == "" {
+		return
 	}
-	addWithEncodings := func(literal string) {
-		if literal == "" {
-			return
-		}
-		add(literal)
-		escaped := clients.EscapeTerraformTemplate(literal)
-		add(escaped)
-		for _, base := range []string{literal, escaped} {
-			for _, htmlEscape := range []bool{true, false} {
-				lvl1 := jsonStringInner(base, htmlEscape)
-				add(lvl1)
-				if lvl1 != "" {
-					add(jsonStringInner(lvl1, true))
-					add(jsonStringInner(lvl1, false))
-				}
+	seen[literal] = struct{}{}
+	escaped := clients.EscapeTerraformTemplate(literal)
+	if escaped != "" {
+		seen[escaped] = struct{}{}
+	}
+	for _, base := range []string{literal, escaped} {
+		for _, htmlEscape := range []bool{true, false} {
+			lvl1 := jsonStringInner(base, htmlEscape)
+			if lvl1 == "" {
+				continue
+			}
+			seen[lvl1] = struct{}{}
+			if lvl2 := jsonStringInner(lvl1, true); lvl2 != "" {
+				seen[lvl2] = struct{}{}
+			}
+			if lvl2 := jsonStringInner(lvl1, false); lvl2 != "" {
+				seen[lvl2] = struct{}{}
 			}
 		}
 	}
+}
+
+func collectRedactionVariants(setup terraform.Setup, extraSecrets []string) []string {
+	seen := make(map[string]struct{})
 	for _, value := range setup.Configuration {
 		if literal, ok := value.(string); ok {
-			addWithEncodings(literal)
+			addRedactionEncodings(seen, literal)
 		}
 	}
 	for _, secret := range extraSecrets {
-		addWithEncodings(secret)
+		addRedactionEncodings(seen, secret)
 	}
 	variants := make([]string, 0, len(seen))
 	for v := range seen {
@@ -236,12 +238,7 @@ func (s *WorkspaceStore) prepareWithSecrets(ctx context.Context, secrets resourc
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", nil, err
 	}
-	secretClient := secrets
-	if !meta.WasDeleted(tr) {
-		if reqRef := activeForProviderSecretRef(tr); reqRef != nil {
-			secretClient = &strictSecretClient{SecretClient: secrets, required: *reqRef}
-		}
-	}
+	secretClient := workspaceSecretClient(secrets, tr)
 	_, hasID := cfg.TerraformResource.Schema["id"]
 	producer, err := terraform.NewFileProducer(ctx, secretClient, dir, tr, setup, cfg, terraform.WithFileProducerFeatures(s.flags), terraform.WithHasIDAttribute(hasID))
 	if err != nil {
@@ -254,6 +251,16 @@ func (s *WorkspaceStore) prepareWithSecrets(ctx context.Context, secrets resourc
 		return "", nil, err
 	}
 	return dir, extractResourceSensitiveValues(producer), nil
+}
+
+func workspaceSecretClient(secrets resource.SecretClient, tr resource.Terraformed) resource.SecretClient {
+	if meta.WasDeleted(tr) {
+		return secrets
+	}
+	if reqRef := activeForProviderSecretRef(tr); reqRef != nil {
+		return &strictSecretClient{SecretClient: secrets, required: *reqRef}
+	}
+	return secrets
 }
 
 func extractResourceSensitiveValues(producer *terraform.FileProducer) []string {
