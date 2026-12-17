@@ -121,6 +121,7 @@ const (
 	testTeamNamespace  = "team"
 	testTeamANamespace = "team-a"
 	testAdminToken     = "fixture-admin-token"
+	testConnectionName = "connection"
 )
 
 func fixtureState(attrs string) *tfjson.StateV4 {
@@ -265,8 +266,8 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 	if _, err := external.Create(ctx, localKey); err == nil {
 		t.Fatal("namespaced VirtualKey allowed to mint without a destination")
 	}
-	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: "connection", Namespace: testTeamNamespace})
-	localKey.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: testConnectionName, Namespace: testTeamNamespace})
+	localKey.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: testConnectionName})
 	if err := requireConnectionSecret(clusterKey); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 }
 
 func TestVirtualKeyReservesConnectionSecretBeforeMint(t *testing.T) {
-	const name = "connection"
+	const name = testConnectionName
 	const namespace = "team"
 
 	scheme := runtime.NewScheme()
@@ -784,7 +785,7 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app", UID: uuid.NewUUID()}}
-			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: testConnectionName})
 			secretAttempts := 0
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
 				Patch: func(ctx context.Context, c client.WithWatch, target client.Object, patch client.Patch, opts ...client.PatchOption) error {

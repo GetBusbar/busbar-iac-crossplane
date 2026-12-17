@@ -210,7 +210,7 @@ func TestVirtualKeyEmptyLabelsSurviveFullUpdate(t *testing.T) {
 			if err := json.Unmarshal(sent, &newObj); err != nil {
 				t.Fatal(err)
 			}
-			spec, _ := newObj["spec"].(map[string]any)
+			spec, _ := newObj[testFieldSpec].(map[string]any)
 			for _, branch := range []string{testForProvider, testInitProvider} {
 				params, _ := spec[branch].(map[string]any)
 				if labels, ok := params["labels"].(map[string]any); !ok || len(labels) != 0 {
@@ -222,7 +222,7 @@ func TestVirtualKeyEmptyLabelsSurviveFullUpdate(t *testing.T) {
 			if validator == nil {
 				t.Fatal("packaged CRD has no CEL validator")
 			}
-			errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, map[string]any{"spec": spec}, map[string]any{"spec": oldObj["spec"]}, 1_000_000)
+			errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, map[string]any{testFieldSpec: spec}, map[string]any{testFieldSpec: oldObj[testFieldSpec]}, 1_000_000)
 			for _, err := range errs {
 				if strings.Contains(err.Detail, "labels") {
 					t.Fatalf("full update rejected: %v", errs)

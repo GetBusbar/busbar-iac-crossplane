@@ -814,7 +814,7 @@ func TestVirtualKeyPublicationFailureRevokesWithoutTouchingForeignSecret(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: testAppName, UID: uuid.NewUUID()}}
-			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: testConnectionName})
 			secretPatches := 0
 			var foreign *corev1.Secret
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
@@ -875,7 +875,7 @@ func TestVirtualKeyPublicationFailureRevokesWithoutTouchingForeignSecret(t *test
 				t.Fatalf("Create = %v after %d revocations; want %v with the key revoked once", err, revoked, wantErr)
 			}
 			secret := &corev1.Secret{}
-			if err := kube.Get(t.Context(), client.ObjectKey{Namespace: testTeamNamespace, Name: "connection"}, secret); err != nil {
+			if err := kube.Get(t.Context(), client.ObjectKey{Namespace: testTeamNamespace, Name: testConnectionName}, secret); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.refused {
