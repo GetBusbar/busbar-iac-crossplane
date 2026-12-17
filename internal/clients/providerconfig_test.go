@@ -48,6 +48,12 @@ func TestClusterProviderConfigDrainRequiresExactDeletingIdentity(t *testing.T) {
 	if _, err := setup(t, c, obj); err == nil {
 		t.Fatal("deletion grant allowed an external identity it does not name")
 	}
+	meta.SetExternalName(obj, "vk_recorded")
+	obj.UID = "other-uid"
+	obj.Namespace = "team-b"
+	if _, err := setup(t, c, obj); err == nil {
+		t.Fatal("deletion grant allowed a different resource UID to reuse the granted external name")
+	}
 }
 
 func TestChangingProviderConfigReferenceClearsOldUsage(t *testing.T) {

@@ -528,8 +528,26 @@ func hasAlphabeticTLD(host string) bool {
 	if len(tld) < 2 {
 		return false
 	}
+	if strings.HasPrefix(tld, "xn--") {
+		return isValidPunycodeTLD(tld)
+	}
 	for i := 0; i < len(tld); i++ {
 		if tld[i] < 'a' || tld[i] > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidPunycodeTLD(tld string) bool {
+	if len(tld) < 5 || tld[len(tld)-1] == '-' {
+		return false
+	}
+	for i := 4; i < len(tld); i++ {
+		c := tld[i]
+		isAlpha := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '-' {
 			return false
 		}
 	}
