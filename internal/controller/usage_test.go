@@ -40,7 +40,7 @@ func TestProviderConfigUsageListsUseCurrentNamespace(t *testing.T) {
 		scoped    bool
 		want      int
 	}{
-		{"team-a", true, 0},
+		{testTeamANamespace, true, 0},
 		{"team-b", true, 1},
 		{"", false, 1},
 	} {
@@ -107,7 +107,7 @@ func testUsageAccounting(t *testing.T, scheme *runtime.Scheme, kinds xpresource.
 		pc.SetNamespace(namespace)
 	}
 	owner := *metav1.NewControllerRef(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
-		Name: "app", UID: "owner",
+		Name: testAppName, UID: "owner",
 	}}, v1beta1.SchemeGroupVersion.WithKind("VirtualKey"))
 	newUsage := func(id, ns, refName, refKind string, labels map[string]string) client.Object {
 		objMeta := metav1.ObjectMeta{

@@ -112,7 +112,13 @@ func TestConfigWorkspaceStartsWithoutSyntheticResource(t *testing.T) {
 	}
 }
 
-const recordedID = "recorded-id"
+const (
+	recordedID         = "recorded-id"
+	testAppName        = "app"
+	testAuditHook      = "audit"
+	testTeamNamespace  = "team"
+	testTeamANamespace = "team-a"
+)
 
 func fixtureState(attrs string) *tfjson.StateV4 {
 	state := tfjson.NewStateV4()
@@ -133,7 +139,7 @@ func TestWorkspaceStateUsesExternalIdentity(t *testing.T) {
 		{"mismatched observation", recordedID, `{"id":"foreign"}`, recordedID, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "app", UID: uuid.NewUUID()}}
+			obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testAppName, UID: uuid.NewUUID()}}
 			meta.SetExternalName(obj, tc.externalName)
 			if tc.deleting {
 				now := metav1.Now()
@@ -256,7 +262,7 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 	if _, err := external.Create(ctx, localKey); err == nil {
 		t.Fatal("namespaced VirtualKey allowed to mint without a destination")
 	}
-	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: "connection", Namespace: "team"})
+	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: "connection", Namespace: testTeamNamespace})
 	localKey.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
 	if err := requireConnectionSecret(clusterKey); err != nil {
 		t.Fatal(err)
@@ -690,7 +696,7 @@ func TestDeletedNeverCreatedResourceSkipsProviderConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{
-				Name: "key", Namespace: "team-a", UID: uuid.NewUUID(),
+				Name: "key", Namespace: testTeamANamespace, UID: uuid.NewUUID(),
 			}}
 			if tc.deleted {
 				now := metav1.Now()
@@ -990,7 +996,7 @@ func TestWorkspaceMarksSensitiveInputWithoutAppliedDigest(t *testing.T) {
 			if kind == hookKind {
 				externalName = recordedID
 				if ns := tc.obj.GetNamespace(); ns != "" {
-					externalName = ns + "-" + recordedID
+					externalName = ns + "." + recordedID
 				}
 			}
 			tc.obj.SetName(externalName)
@@ -1085,7 +1091,7 @@ func TestWorkspacePreservesPendingSensitiveRotation(t *testing.T) {
 			}
 			ext := tc.externalName
 			if fresh.GetTerraformResourceType() == hookKind && fresh.GetNamespace() != "" {
-				ext = fresh.GetNamespace() + "-" + ext
+				ext = fresh.GetNamespace() + "." + ext
 			}
 			meta.SetExternalName(fresh, ext)
 			secrets.data[inputKey] = []byte(newValue)
@@ -1291,32 +1297,77 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		t.Fatal(err)
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
-	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: "ns1", UID: uuid.NewUUID()}}
+	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: "ns1", UID: uuid.NewUUID()}}
 	if err := kube.Create(t.Context(), hook); err != nil {
 		t.Fatal(err)
 	}
 	if err := NewNamespacedHookExternalName(kube).Initialize(t.Context(), hook); err != nil {
 		t.Fatal(err)
 	}
-	if got := meta.GetExternalName(hook); got != "ns1-audit" {
-		t.Fatalf("initialized external-name = %q, want ns1-audit", got)
+	if got := meta.GetExternalName(hook); got != "ns1.audit" {
+		t.Fatalf("initialized external-name = %q, want ns1.audit", got)
 	}
 
-	// A Hook in ns2 attempting to claim ns1's or a bare gateway hook name without explicit opt-in is refused.
+	// A Hook in a sibling prefix namespace ("team" vs "team-a") attempting to claim
+	// "team-a.audit" or "team-a-audit" without explicit opt-in must be refused.
+	for _, attempt := range []struct {
+		ns, externalName string
+	}{
+		{"ns2", "ns1.audit"},
+		{testTeamNamespace, "team-a.audit"},
+		{testTeamNamespace, "team-a-audit"},
+	} {
+		dir := t.TempDir()
+		foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: attempt.ns, UID: uuid.NewUUID()}}
+		meta.SetExternalName(foreign, attempt.externalName)
+		cfg := config.GetProvider().Resources[hookKind]
+		setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+		producer, err := terraform.NewFileProducer(t.Context(), nopSecretClient{}, dir, foreign, setup, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareState(t.Context(), producer); err == nil || !strings.Contains(err.Error(), "adopt-existing-hook") {
+			t.Fatalf("prepareState(%s -> %s) = %v, want adoption guard error", attempt.ns, attempt.externalName, err)
+		}
+	}
+
+	// Pre-upgrade hooks that already succeeded create or were implicitly observed Ready keep working across upgrades.
+	for _, tc := range []struct {
+		legacyName string
+		readyOnly  bool
+	}{
+		{testAuditHook, false},
+		{"ns1-audit", false},
+		{testAuditHook, true},
+	} {
+		legacy := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: "ns1", UID: uuid.NewUUID()}}
+		meta.SetExternalName(legacy, tc.legacyName)
+		if tc.readyOnly {
+			legacy.SetConditions(xpv1.Available())
+		} else {
+			meta.AddAnnotations(legacy, map[string]string{meta.AnnotationKeyExternalCreateSucceeded: "2026-01-01T00:00:00Z"})
+		}
+		cfg := config.GetProvider().Resources[hookKind]
+		setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+		producer, err := terraform.NewFileProducer(t.Context(), nopSecretClient{}, t.TempDir(), legacy, setup, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareState(t.Context(), producer); err != nil {
+			t.Fatalf("prepareState for upgraded hook (%q, readyOnly=%t) failed: %v", tc.legacyName, tc.readyOnly, err)
+		}
+	}
+
+	// Explicit opt-in annotation allows intentional adoption.
 	dir := t.TempDir()
-	foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: "ns2", UID: uuid.NewUUID()}}
-	meta.SetExternalName(foreign, "ns1-audit")
+	foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: "ns2", UID: uuid.NewUUID()}}
+	meta.SetExternalName(foreign, "ns1.audit")
 	cfg := config.GetProvider().Resources[hookKind]
 	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 	producer, err := terraform.NewFileProducer(t.Context(), nopSecretClient{}, dir, foreign, setup, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareState(t.Context(), producer); err == nil || !strings.Contains(err.Error(), "adopt-existing-hook") {
-		t.Fatalf("prepareState for foreign namespaced hook = %v, want adoption guard error", err)
-	}
-
-	// Explicit opt-in annotation allows intentional adoption.
 	meta.AddAnnotations(foreign, map[string]string{hookAdoptAnnotation: "true"})
 	if err := prepareState(t.Context(), producer); err != nil {
 		t.Fatalf("prepareState with explicit opt-in failed: %v", err)
@@ -1326,10 +1377,10 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 func TestDeletedNeverCreatedHookSkipsProviderConfig(t *testing.T) {
 	now := metav1.Now()
 	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{
-		Name: "audit", Namespace: "team-a", UID: uuid.NewUUID(), DeletionTimestamp: &now,
+		Name: testAuditHook, Namespace: testTeamANamespace, UID: uuid.NewUUID(), DeletionTimestamp: &now,
 	}}
 	// NameAsExternalName/NamespacedHookExternalName populates external-name before first Connect.
-	meta.SetExternalName(hook, "team-a-audit")
+	meta.SetExternalName(hook, "team-a.audit")
 	called := false
 	setup := func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
 		called = true
@@ -1343,6 +1394,18 @@ func TestDeletedNeverCreatedHookSkipsProviderConfig(t *testing.T) {
 	obs, err := external.Observe(t.Context(), hook)
 	if err != nil || obs.ResourceExists {
 		t.Fatalf("Observe = (%+v, %v); want absent", obs, err)
+	}
+
+	// An existing Hook found by Observe (with Ready or AtProvider state) must resolve ProviderConfig for deletion even without create annotations.
+	observedName := "team-a.audit"
+	observed := &namespaced.Hook{
+		ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: testTeamANamespace, UID: uuid.NewUUID(), DeletionTimestamp: &now},
+		Status:     namespaced.HookStatus{AtProvider: namespaced.HookObservation{ID: &observedName}},
+	}
+	meta.SetExternalName(observed, observedName)
+	called = false
+	if _, err := connector.Connect(t.Context(), observed); err == nil || !called {
+		t.Fatalf("Connect after gateway observation = %v, called=%t; want setup called", err, called)
 	}
 
 	// Once a create succeeded, deletion must resolve ProviderConfig.
@@ -1388,5 +1451,50 @@ func TestVirtualKeyCreateApplyDetachesFromCallerCancellation(t *testing.T) {
 	}
 	if !hasDeadline {
 		t.Fatal("Create apply context must carry a bounded timeout")
+	}
+}
+
+func TestDeletingInterruptedCreatePreservesAndDeletesMintedKey(t *testing.T) {
+	now := metav1.Now()
+	obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{
+		Name: testAppName, UID: uuid.NewUUID(), DeletionTimestamp: &now,
+		Annotations: map[string]string{meta.AnnotationKeyExternalCreatePending: "2026-01-01T00:00:00Z"},
+	}}
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	store.DisableCLI()
+	t.Cleanup(func() { _ = store.Remove(obj) })
+	dir := workspaceDir(obj)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, stateFilename)
+	if err := writeJSON(path, fixtureState(`{"id":"vk_interrupted"}`)); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
+	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+	if _, err := store.Workspace(t.Context(), nil, obj, setup, cfg); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readState(path)
+	if err != nil || stateIdentity(state, obj.GetTerraformResourceType()) != "vk_interrupted" {
+		t.Fatalf("prepared identity = %q (%v), want vk_interrupted", stateIdentity(state, obj.GetTerraformResourceType()), err)
+	}
+	deleted := false
+	external := &externalClient{ExternalClient: managed.ExternalClientFns{
+		DeleteFn: func(context.Context, xpresource.Managed) (managed.ExternalDelete, error) {
+			deleted = true
+			return managed.ExternalDelete{}, nil
+		},
+	}}
+	obs, err := external.Observe(t.Context(), obj)
+	if err != nil || !obs.ResourceExists {
+		t.Fatalf("Observe = (%+v, %v); want ResourceExists=true", obs, err)
+	}
+	if _, err := external.Delete(t.Context(), obj); err != nil {
+		t.Fatal(err)
+	}
+	if !deleted {
+		t.Fatal("Delete did not destroy state-recorded key from interrupted create")
 	}
 }

@@ -50,7 +50,7 @@ Or apply the bundled install manifest:
 kubectl apply -f examples/install.yaml
 ```
 
-Set `terminationGracePeriodSeconds` to at least 60 in the provider's `DeploymentRuntimeConfig` pod template, to match the manager's graceful shutdown timeout. On `SIGTERM`, this gives the manager time to finish publishing the connection Secret and to revoke an unpublished VirtualKey if publication fails.
+Set `terminationGracePeriodSeconds` to at least 90 in the provider's `DeploymentRuntimeConfig` pod template, to match the manager's graceful shutdown timeout. On `SIGTERM`, this gives the manager time to finish publishing the connection Secret and to revoke an unpublished VirtualKey if publication fails.
 
 ## Configuration
 
@@ -126,9 +126,11 @@ kubectl apply -f examples/cluster/busbar/config.yaml
 
 To adopt an existing Config singleton, set the `crossplane.io/external-name: config` annotation explicitly. A new Config without the annotation applies its document during creation.
 
+New namespaced `Hook` resources initialize `crossplane.io/external-name` to `<namespace>.<name>` so separate namespaces sharing a `ClusterProviderConfig` cannot collide. To adopt a pre-existing gateway Hook whose name does not start with `<namespace>.`, set both `crossplane.io/external-name: <gateway-hook-name>` and `busbar.crossplane.io/adopt-existing-hook: "true"`. Pre-existing managed `Hook` resources that already carry `crossplane.io/external-create-succeeded` with their legacy `metadata.name` or `<namespace>-<name>` external name continue to reconcile across upgrades.
+
 ### Interrupted creates
 
-`SIGTERM` cancels an in-flight `terraform apply`. `SIGKILL` can also interrupt rollback; if the workspace is then lost, the minted key is left orphaned.
+`VirtualKey` creation detaches its `terraform apply`, connection Secret publication, and unpublished-key rollback from `SIGTERM` cancellation within a bounded shutdown window (within the 90s graceful shutdown grace period). `SIGKILL` or exceeding those bounds can still interrupt rollback; if the workspace is then lost, the minted key is left orphaned.
 
 Before you retry an interrupted create:
 

@@ -1,9 +1,24 @@
 package main
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestReadmeMatchesGracefulShutdownTimeout(t *testing.T) {
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("Set `terminationGracePeriodSeconds` to at least %d", int(gracefulShutdownTimeout.Seconds()))
+	if !strings.Contains(string(readme), want) {
+		t.Fatalf("README.md must match gracefulShutdownTimeout (%s): missing %q", gracefulShutdownTimeout, want)
+	}
+}
 
 func TestMetricInterval(t *testing.T) {
 	for _, interval := range []time.Duration{0, -time.Second} {

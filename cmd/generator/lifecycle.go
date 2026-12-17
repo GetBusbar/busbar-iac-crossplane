@@ -54,6 +54,12 @@ func controllerReplacements() []replacement {
 	}
 }
 
+func namespacedHookControllerReplacements() []replacement {
+	return []replacement{
+		{"zz_controller.go", "managed.NewNameAsExternalName(mgr.GetClient())", "busbarcontroller.NewNamespacedHookExternalName(mgr.GetClient())", 1},
+	}
+}
+
 func lifecycleReplacements(scope string) []replacement {
 	const virtualKeyTypes = "zz_virtualkey_types.go"
 	const hookTypes = "zz_hook_types.go"

@@ -20,6 +20,7 @@ import (
 	"github.com/crossplane/upjet/v2/pkg/config"
 	upjet "github.com/crossplane/upjet/v2/pkg/controller"
 	"github.com/crossplane/upjet/v2/pkg/resource"
+	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,26 +51,26 @@ const (
 )
 
 // NamespacedHookExternalName initializes a namespaced Hook's crossplane.io/external-name
-// to "<namespace>-<name>" when unset so two namespaces sharing a ClusterProviderConfig
+// to "<namespace>.<name>" when unset so two namespaces sharing a ClusterProviderConfig
 // cannot silently collide on or adopt each other's gateway hook.
 type NamespacedHookExternalName struct {
 	kube client.Client
 }
 
 // NewNamespacedHookExternalName returns an initializer that prefixes namespaced Hook
-// external names with "<namespace>-".
+// external names with "<namespace>.".
 func NewNamespacedHookExternalName(kube client.Client) *NamespacedHookExternalName {
 	return &NamespacedHookExternalName{kube: kube}
 }
 
-// Initialize sets crossplane.io/external-name to "<namespace>-<name>" if empty.
+// Initialize sets crossplane.io/external-name to "<namespace>.<name>" if empty.
 func (e *NamespacedHookExternalName) Initialize(ctx context.Context, mg xpresource.Managed) error {
 	if meta.GetExternalName(mg) != "" {
 		return nil
 	}
 	name := mg.GetName()
 	if ns := mg.GetNamespace(); ns != "" {
-		name = ns + "-" + name
+		name = ns + "." + name
 	}
 	meta.SetExternalName(mg, name)
 	return e.kube.Update(ctx, mg)
@@ -108,22 +109,40 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 	})
 }
 
+func hasCreateMarker(mg xpresource.Managed) bool {
+	ann := mg.GetAnnotations()
+	return ann[meta.AnnotationKeyExternalCreatePending] != "" || ann[meta.AnnotationKeyExternalCreateSucceeded] != ""
+}
+
 // A deleted resource with no create attempt never reached the gateway, so its
 // finalizer must not depend on provider config access. For Hooks, whose external
-// name is populated by the initializer before Connect, absence of both create
-// markers proves no create occurred unless adoption or read/delete-only mode applies.
+// name is populated by the initializer before Connect, absence of create markers
+// and observed gateway state proves no gateway hook needs deletion unless adoption
+// or read/delete-only mode applies.
 func neverCreated(mg xpresource.Managed) bool {
 	if !meta.WasDeleted(mg) {
 		return false
 	}
-	ann := mg.GetAnnotations()
-	if ann[meta.AnnotationKeyExternalCreatePending] != "" || ann[meta.AnnotationKeyExternalCreateSucceeded] != "" {
+	if hasCreateMarker(mg) {
 		return false
 	}
+	ann := mg.GetAnnotations()
 	if tr, ok := mg.(resource.Terraformed); ok && tr.GetTerraformResourceType() == hookKind {
-		return !isReadOrDeleteOnly(mg) && ann[hookAdoptAnnotation] != "true"
+		return !isReadOrDeleteOnly(mg) && ann[hookAdoptAnnotation] != "true" && !hookObserved(mg)
 	}
 	return meta.GetExternalName(mg) == ""
+}
+
+func hookObserved(mg xpresource.Managed) bool {
+	if mg.GetCondition(xpv1.TypeReady).Status == corev1.ConditionTrue {
+		return true
+	}
+	tr, ok := mg.(resource.Terraformed)
+	if !ok {
+		return false
+	}
+	obs, err := tr.GetObservation()
+	return err == nil && len(obs) > 0
 }
 
 type externalClient struct {
@@ -183,7 +202,7 @@ func (e *externalClient) observeDeletion(ctx context.Context, tr resource.Terraf
 	if err != nil {
 		return managed.ExternalObservation{}, err
 	}
-	if stateMatchesIdentity(state, tr) {
+	if stateMatchesIdentity(state, tr) || (meta.GetExternalName(tr) == "" && hasCreateMarker(tr) && stateIdentity(state, tr.GetTerraformResourceType()) != "") {
 		return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
 	}
 	// Import reloads the external object by its recorded ID. Repeating this
@@ -500,9 +519,6 @@ func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (man
 		(isReadOrDeleteOnly(mg) && !slices.Contains(policies, xpv1.ManagementActionDelete)) {
 		return managed.ExternalDelete{}, errors.New("management policies do not permit deletion")
 	}
-	if meta.GetExternalName(mg) == "" {
-		return managed.ExternalDelete{}, nil
-	}
 	tr, ok := mg.(resource.Terraformed)
 	if !ok {
 		return managed.ExternalDelete{}, errors.New("expected terraformed resource")
@@ -511,9 +527,21 @@ func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (man
 	if err != nil {
 		return managed.ExternalDelete{}, err
 	}
+	if meta.GetExternalName(mg) == "" {
+		return e.deleteInterruptedCreate(ctx, mg, tr, state)
+	}
 	if !stateMatchesIdentity(state, tr) {
 		return managed.ExternalDelete{}, errors.New("terraform state does not match the external name for deletion")
 	}
+	return e.ExternalClient.Delete(ctx, mg)
+}
+
+func (e *externalClient) deleteInterruptedCreate(ctx context.Context, mg xpresource.Managed, tr resource.Terraformed, state *tfjson.StateV4) (managed.ExternalDelete, error) {
+	id := stateIdentity(state, tr.GetTerraformResourceType())
+	if !hasCreateMarker(mg) || id == "" {
+		return managed.ExternalDelete{}, nil
+	}
+	meta.SetExternalName(mg, id)
 	return e.ExternalClient.Delete(ctx, mg)
 }
 

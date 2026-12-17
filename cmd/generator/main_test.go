@@ -167,3 +167,19 @@ func TestScraperUsesExportedProviderWorkingDirectory(t *testing.T) {
 	}
 	t.Fatal("missing scraper generation directive")
 }
+
+func TestCommittedNamespacedHookControllerUsesNamespacedExternalName(t *testing.T) {
+	path := filepath.Join("..", "..", "internal", "controller", scopeNamespaced, "busbar", "hook", "zz_controller.go")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range namespacedHookControllerReplacements() {
+		if strings.Contains(string(data), r.old) {
+			t.Errorf("%s still holds unfixed generator output: %s", path, r.old)
+		}
+		if n := strings.Count(string(data), r.new); n != r.count {
+			t.Errorf("%s holds %d fixed fragments; want %d: %s", path, n, r.count, r.new)
+		}
+	}
+}
