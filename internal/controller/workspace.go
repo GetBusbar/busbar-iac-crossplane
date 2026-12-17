@@ -76,7 +76,9 @@ func (s *WorkspaceStore) Remove(obj xpresource.Object) error {
 	if obj.GetUID() == "" {
 		return errors.New("workspace requires a resource UID")
 	}
-	return os.RemoveAll(workspaceDir(obj))
+	dir := workspaceDir(obj)
+	clients.ClearTerraformExit(dir)
+	return os.RemoveAll(dir)
 }
 
 func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretClient, tr resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (*terraform.Workspace, error) {

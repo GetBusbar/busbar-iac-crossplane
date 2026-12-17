@@ -67,7 +67,7 @@ kubectl apply -f examples/cluster/providerconfig/providerconfig.yaml
 
 | Key | Required | Notes |
 |---|---|---|
-| `endpoint` | yes | Busbar admin API endpoint. Use HTTPS in production. |
+| `endpoint` | yes | Busbar admin API endpoint. Use HTTPS in production (mandatory for namespaced `ProviderConfig`s). |
 | `token` | yes | Busbar admin token. |
 | `client_cert_pem` | no | Client certificate for mTLS. |
 | `client_key_pem` | no | Client private key for mTLS. |
@@ -80,6 +80,7 @@ kubectl apply -f examples/cluster/providerconfig/providerconfig.yaml
   - Set `spec.credentials.source: None` to read `BUSBAR_ENDPOINT` and `BUSBAR_ADMIN_TOKEN` from the provider process environment.
   - If a cluster-owned Secret omits `endpoint` or `token`, that value also comes from the environment.
 - **Namespaced `ProviderConfig`:** it must use `source: Secret`, and its credentials must set both `endpoint` and `token`. This means it never reaches the provider process environment or filesystem. The Secret is always read from the ProviderConfig's own namespace: `secretRef.namespace` must equal that namespace, and any other value is rejected.
+  - **Endpoint restrictions:** namespaced `ProviderConfig` endpoints must use `https` only, with no path, query, fragment, or userinfo, and must resolve to a public IP address (private, loopback, link-local, and reserved IPs, as well as `localhost`, `.local`, `.svc`, `.cluster.local`, and metadata hostnames are rejected at setup and dial time). You can optionally further restrict permitted endpoints with the `BUSBAR_ALLOWED_ENDPOINT_HOSTS` environment variable on the provider pod (comma-separated exact hostnames or `.domain` suffixes).
 
 ### Namespace access
 

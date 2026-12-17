@@ -60,7 +60,7 @@ func TestExamplesMatchProviderContract(t *testing.T) {
 				if scope == testScopeNamespaced {
 					group = testNamespacedGroup
 				}
-				plural := map[string]string{testConfig: "configs", testHook: "hooks", "virtualkey": "virtualkeys"}[name]
+				plural := map[string]string{testConfig: "configs", testHook: "hooks", "virtualkey": testVirtualKeys}[name]
 				crdData, err := os.ReadFile(filepath.Join("..", "package", "crds", group+"_"+plural+".yaml"))
 				if err != nil {
 					t.Fatal(err)

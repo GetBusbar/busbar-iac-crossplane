@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -14,6 +16,48 @@ import (
 )
 
 const terraformWaitDelay = 5 * time.Second
+
+// TerraformExit records the process exit outcome of a Terraform CLI invocation.
+type TerraformExit struct {
+	Started    bool
+	Exited     bool
+	ExitCode   int
+	Signaled   bool
+	Signal     syscall.Signal
+	ContextErr error
+	LaunchErr  error
+}
+
+var (
+	terraformExitsMu sync.Mutex
+	terraformExits   = map[string]TerraformExit{}
+)
+
+// TakeTerraformExit returns and removes the last recorded Terraform exit
+// outcome for workspace dir.
+func TakeTerraformExit(dir string) (TerraformExit, bool) {
+	if dir == "" {
+		return TerraformExit{}, false
+	}
+	terraformExitsMu.Lock()
+	defer terraformExitsMu.Unlock()
+	key := filepath.Clean(dir)
+	exit, ok := terraformExits[key]
+	if ok {
+		delete(terraformExits, key)
+	}
+	return exit, ok
+}
+
+// ClearTerraformExit removes any recorded Terraform exit outcome for workspace dir.
+func ClearTerraformExit(dir string) {
+	if dir == "" {
+		return
+	}
+	terraformExitsMu.Lock()
+	delete(terraformExits, filepath.Clean(dir))
+	terraformExitsMu.Unlock()
+}
 
 // TerraformExecutor isolates namespace-owned Terraform processes and places every
 // Terraform invocation in its own process group so cancellation kills both terraform
@@ -41,23 +85,40 @@ func configureProcessGroup(cmd *osexec.Cmd) {
 func (e terraformExecutor) CommandContext(ctx context.Context, name string, args ...string) exec.Cmd {
 	cmd := osexec.CommandContext(ctx, name, args...) //nolint:gosec // implements k8s.io/utils/exec.Interface for Upjet terraform invocations
 	configureProcessGroup(cmd)
-	return &processGroupCmd{cmd: cmd, proxy: e.proxy}
+	var ctxErr func() error
+	if ctx != nil {
+		ctxErr = ctx.Err
+	}
+	return &processGroupCmd{cmd: cmd, proxy: e.proxy, ctxErr: ctxErr}
 }
 
 type processGroupCmd struct {
-	cmd   *osexec.Cmd
-	proxy string
+	cmd    *osexec.Cmd
+	proxy  string
+	ctxErr func() error
 }
 
-func (c *processGroupCmd) Run() error { return wrapExecErr(c.cmd.Run()) }
+func (c *processGroupCmd) Run() error {
+	ClearTerraformExit(c.cmd.Dir)
+	err := c.cmd.Run()
+	c.recordExit(err)
+	return wrapExecErr(err)
+}
+
 func (c *processGroupCmd) CombinedOutput() ([]byte, error) {
+	ClearTerraformExit(c.cmd.Dir)
 	out, err := c.cmd.CombinedOutput()
+	c.recordExit(err)
 	return out, wrapExecErr(err)
 }
+
 func (c *processGroupCmd) Output() ([]byte, error) {
+	ClearTerraformExit(c.cmd.Dir)
 	out, err := c.cmd.Output()
+	c.recordExit(err)
 	return out, wrapExecErr(err)
 }
+
 func (c *processGroupCmd) SetDir(dir string)       { c.cmd.Dir = dir }
 func (c *processGroupCmd) SetStdin(in io.Reader)   { c.cmd.Stdin = in }
 func (c *processGroupCmd) SetStdout(out io.Writer) { c.cmd.Stdout = out }
@@ -71,12 +132,84 @@ func (c *processGroupCmd) SetEnv(env []string) {
 }
 func (c *processGroupCmd) StdoutPipe() (io.ReadCloser, error) { return c.cmd.StdoutPipe() }
 func (c *processGroupCmd) StderrPipe() (io.ReadCloser, error) { return c.cmd.StderrPipe() }
-func (c *processGroupCmd) Start() error                       { return wrapExecErr(c.cmd.Start()) }
-func (c *processGroupCmd) Wait() error                        { return wrapExecErr(c.cmd.Wait()) }
+func (c *processGroupCmd) Start() error {
+	ClearTerraformExit(c.cmd.Dir)
+	err := c.cmd.Start()
+	if err != nil {
+		c.recordExit(err)
+	}
+	return wrapExecErr(err)
+}
+func (c *processGroupCmd) Wait() error {
+	err := c.cmd.Wait()
+	c.recordExit(err)
+	return wrapExecErr(err)
+}
 func (c *processGroupCmd) Stop() {
 	if c.cmd.Process != nil {
 		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
 	}
+}
+
+func (c *processGroupCmd) recordExit(err error) {
+	if c.cmd.Dir == "" {
+		return
+	}
+	rec := TerraformExit{Started: c.cmd.Process != nil}
+	if c.ctxErr != nil {
+		rec.ContextErr = c.ctxErr()
+	}
+	if rec.ContextErr == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		rec.ContextErr = err
+	}
+	if !rec.Started {
+		rec.LaunchErr = err
+	} else {
+		populateProcessExit(&rec, c.cmd.ProcessState, err)
+	}
+	terraformExitsMu.Lock()
+	terraformExits[filepath.Clean(c.cmd.Dir)] = rec
+	terraformExitsMu.Unlock()
+}
+
+func populateProcessExit(rec *TerraformExit, ps *os.ProcessState, err error) {
+	if ps != nil {
+		if ws, ok := ps.Sys().(syscall.WaitStatus); ok {
+			applyWaitStatus(rec, ws)
+			return
+		}
+		applyExitCode(rec, ps.ExitCode())
+		return
+	}
+	var exitErr *osexec.ExitError
+	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok {
+			applyWaitStatus(rec, ws)
+			return
+		}
+		applyExitCode(rec, exitErr.ExitCode())
+		return
+	}
+	if err == nil {
+		rec.Exited = true
+	}
+}
+
+func applyWaitStatus(rec *TerraformExit, ws syscall.WaitStatus) {
+	if ws.Signaled() {
+		rec.Signaled = true
+		rec.Signal = ws.Signal()
+		rec.ExitCode = -1
+		return
+	}
+	rec.Exited = ws.Exited()
+	rec.ExitCode = ws.ExitStatus()
+}
+
+func applyExitCode(rec *TerraformExit, code int) {
+	rec.ExitCode = code
+	rec.Exited = code >= 0
+	rec.Signaled = code < 0
 }
 
 func wrapExecErr(err error) error {
@@ -98,10 +231,12 @@ func tenantEnvironment(env []string, proxy string) []string {
 	filtered := make([]string, 0, len(env)+6)
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
-		switch strings.ToUpper(key) {
-		case "BUSBAR_ENDPOINT", "BUSBAR_ADMIN_TOKEN", "BUSBAR_CLIENT_CERT_PEM", "BUSBAR_CLIENT_KEY_PEM",
-			"BUSBAR_CA_CERT_PEM", "BUSBAR_INSECURE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
-			"TF_REATTACH_PROVIDERS":
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "BUSBAR_") {
+			continue
+		}
+		switch upper {
+		case "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "TF_REATTACH_PROVIDERS":
 			continue
 		}
 		filtered = append(filtered, entry)

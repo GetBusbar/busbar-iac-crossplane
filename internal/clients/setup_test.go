@@ -2,6 +2,8 @@ package clients
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,6 +11,7 @@ import (
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	xpmeta "github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	"github.com/crossplane/upjet/v2/pkg/terraform"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -80,16 +83,23 @@ func (c clusterScopeClient) Get(ctx context.Context, key client.ObjectKey, obj c
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
-func setup(t *testing.T, c client.Client, mg resource.Managed) (map[string]any, error) {
+const testProxy = "http://127.0.0.1:1"
+
+func setupWithProxy(t *testing.T, c client.Client, mg resource.Managed, proxy string) (terraform.Setup, error) {
 	t.Helper()
-	ps, err := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", c, "http://127.0.0.1:1", true)(context.Background(), c, mg)
+	ps, err := TerraformSetupBuilder("1.5.7", "getbusbar/busbar", "0.1.0", c, proxy, true)(context.Background(), c, mg)
 	if err != nil {
-		return nil, err
+		return terraform.Setup{}, err
 	}
 	if ps.Version != "1.5.7" || ps.Requirement.Source != "getbusbar/busbar" || ps.Requirement.Version != "0.1.0" {
 		t.Fatalf("terraform setup = %#v; want the configured Terraform and provider versions", ps)
 	}
-	return ps.Configuration, nil
+	return ps, nil
+}
+
+func setup(t *testing.T, c client.Client, mg resource.Managed) (terraform.Setup, error) {
+	t.Helper()
+	return setupWithProxy(t, c, mg, testProxy)
 }
 
 func TestSetupClusterScopedProviderConfig(t *testing.T) {
@@ -109,8 +119,11 @@ func TestSetupClusterScopedProviderConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]any{keyEndpoint: "https://busbar.test", "token": "admin"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("configuration = %v; want %v", got, want)
+	if want := map[string]any{keyEndpoint: "https://busbar.test", keyToken: "admin"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
+		t.Fatalf("configuration = %v; want %v", got.Configuration, want)
+	}
+	if got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("cluster-scoped ClientMetadata[%q] = %q; want empty", NamespaceOwned, got.ClientMetadata[NamespaceOwned])
 	}
 	usages := &clusterv1beta1.ProviderConfigUsageList{}
 	if err := c.List(context.Background(), usages); err != nil {
@@ -169,8 +182,11 @@ func TestSetupNamespacedProviderConfigReadsOnlyItsOwnNamespace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("secretRef namespace %q: %v", ref, err)
 		}
-		if got["token"] != "team-a-token" {
-			t.Fatalf("secretRef namespace %q: token = %v; want the Secret from the managed resource's namespace", ref, got["token"])
+		if got.Configuration["token"] != "team-a-token" {
+			t.Fatalf("secretRef namespace %q: token = %v; want the Secret from the managed resource's namespace", ref, got.Configuration["token"])
+		}
+		if got.ClientMetadata[NamespaceOwned] != testProxy {
+			t.Fatalf("secretRef namespace %q: ClientMetadata[%q] = %q; want %q", ref, NamespaceOwned, got.ClientMetadata[NamespaceOwned], testProxy)
 		}
 	}
 	usages := &namespacedv1beta1.ProviderConfigUsageList{}
@@ -192,8 +208,11 @@ func TestSetupClusterProviderConfigKeepsSecretNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["token"] != "admin" {
-		t.Fatalf("token = %v; want the Secret named by the ClusterProviderConfig", got["token"])
+	if got.Configuration["token"] != "admin" {
+		t.Fatalf("token = %v; want the Secret named by the ClusterProviderConfig", got.Configuration["token"])
+	}
+	if got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("ClusterProviderConfig ClientMetadata[%q] = %q; want empty", NamespaceOwned, got.ClientMetadata[NamespaceOwned])
 	}
 }
 
@@ -252,9 +271,9 @@ func TestSetupLegacyProviderConfigWithoutCredentials(t *testing.T) {
 	mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "uid-none-legacy"}}
 	mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
 	c := newClient(t, pc)
-	configuration, err := setup(t, c, mg)
-	if err != nil || len(configuration) != 0 {
-		t.Fatalf("setup with source None = %v, %v; want empty configuration and no error", configuration, err)
+	got, err := setup(t, c, mg)
+	if err != nil || len(got.Configuration) != 0 || got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("setup with source None = %#v, %v; want empty configuration, no NamespaceOwned metadata, and no error", got, err)
 	}
 	usages := &clusterv1beta1.ProviderConfigUsageList{}
 	if err := c.List(context.Background(), usages); err != nil {
@@ -278,9 +297,9 @@ func TestSetupSharedProviderConfigWithoutCredentials(t *testing.T) {
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-none-shared"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
 	c := newClient(t, pc)
-	configuration, err := setup(t, c, mg)
-	if err != nil || len(configuration) != 0 {
-		t.Fatalf("setup with source None = %v, %v; want empty configuration and no error", configuration, err)
+	got, err := setup(t, c, mg)
+	if err != nil || len(got.Configuration) != 0 || got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("setup with source None = %#v, %v; want empty configuration, no NamespaceOwned metadata, and no error", got, err)
 	}
 	usages := &namespacedv1beta1.ProviderConfigUsageList{}
 	if err := c.List(context.Background(), usages, client.InNamespace(testTeamA)); err != nil {
@@ -352,8 +371,8 @@ func TestSetupClusterProviderConfigAllowsPartialCredentials(t *testing.T) {
 	secret := credentialSecret("crossplane-system", "")
 	secret.Data["credentials"] = []byte(`{"endpoint":"https://busbar.test"}`)
 	got, err := setup(t, newClient(t, pc, secret), mg)
-	if err != nil || !reflect.DeepEqual(got, map[string]any{keyEndpoint: "https://busbar.test"}) {
-		t.Fatalf("setup = %v, %v; want only the endpoint and no error", got, err)
+	if err != nil || !reflect.DeepEqual(map[string]any(got.Configuration), map[string]any{keyEndpoint: "https://busbar.test"}) || got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("setup = %#v, %v; want only the endpoint, no NamespaceOwned metadata, and no error", got, err)
 	}
 }
 
@@ -594,4 +613,197 @@ func TestDeletingExternalResourceWithCreateMarkerAndStaleUsageUID(t *testing.T) 
 	if !tracker.needsConfigUID(u) {
 		t.Fatal("needsConfigUID = false when usage carries stale ProviderConfig UID")
 	}
+}
+
+func TestSetupFilesystemProviderConfig(t *testing.T) {
+	credsPath := filepath.Join(t.TempDir(), "credentials.json")
+	if err := os.WriteFile(credsPath, []byte(`{"endpoint":"https://busbar-admin.internal:8081","token":"fs-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selectors := xpv1.CommonCredentialSelectors{Fs: &xpv1.FsSelector{Path: credsPath}}
+
+	t.Run("cluster-scoped ProviderConfig", func(t *testing.T) {
+		pc := &clusterv1beta1.ProviderConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: testDefault},
+			Spec: clusterv1beta1.ProviderConfigSpec{Credentials: clusterv1beta1.ProviderCredentials{
+				Source:                    xpv1.CredentialsSourceFilesystem,
+				CommonCredentialSelectors: selectors,
+			}},
+		}
+		mg := &clusterbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, UID: "uid-fs-cluster"}}
+		mg.SetProviderConfigReference(&xpv1.Reference{Name: testDefault})
+		got, err := setup(t, newClient(t, pc), mg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]any{keyEndpoint: "https://busbar-admin.internal:8081", keyToken: "fs-token"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
+			t.Fatalf("configuration = %v; want %v", got.Configuration, want)
+		}
+		if got.ClientMetadata[NamespaceOwned] != "" {
+			t.Fatalf("cluster-scoped Filesystem ClientMetadata[%q] = %q; want empty", NamespaceOwned, got.ClientMetadata[NamespaceOwned])
+		}
+	})
+
+	t.Run("ClusterProviderConfig", func(t *testing.T) {
+		pc := &namespacedv1beta1.ClusterProviderConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: testShared},
+			Spec: namespacedv1beta1.ClusterProviderConfigSpec{
+				Credentials: namespacedv1beta1.ProviderCredentials{
+					Source:                    xpv1.CredentialsSourceFilesystem,
+					CommonCredentialSelectors: selectors,
+				},
+				AllowedNamespaces: []string{testTeamA},
+			},
+		}
+		mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-fs-shared"}}
+		mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
+		got, err := setup(t, newClient(t, pc), mg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]any{keyEndpoint: "https://busbar-admin.internal:8081", keyToken: "fs-token"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
+			t.Fatalf("configuration = %v; want %v", got.Configuration, want)
+		}
+		if got.ClientMetadata[NamespaceOwned] != "" {
+			t.Fatalf("ClusterProviderConfig Filesystem ClientMetadata[%q] = %q; want empty", NamespaceOwned, got.ClientMetadata[NamespaceOwned])
+		}
+	})
+}
+
+func TestSetupNamespacedProviderConfigRequiresProxy(t *testing.T) {
+	t.Setenv(envAllowedEndpointHosts, "")
+	pc := &namespacedv1beta1.ProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA},
+		Spec:       secretCredentials(testTeamA),
+	}
+	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-empty-proxy"}}
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testProviderConfig, Name: testDefault})
+	c := newClient(t, pc, credentialSecret(testTeamA, "team-a-token"))
+
+	if got, err := setupWithProxy(t, c, mg, ""); err == nil || !strings.Contains(err.Error(), "namespaced Terraform egress proxy is required") || got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("setupWithProxy(\"\") = (%#v, %v); want empty-proxy error", got, err)
+	}
+
+	sharedPC := &namespacedv1beta1.ClusterProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: testShared},
+		Spec:       clusterSecretCredentials("crossplane-system", testTeamA),
+	}
+	sharedMg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-shared-empty-proxy"}}
+	sharedMg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testClusterProviderConfig, Name: testShared})
+	sharedClient := newClient(t, sharedPC, credentialSecret("crossplane-system", "admin"))
+	if got, err := setupWithProxy(t, sharedClient, sharedMg, ""); err != nil || got.ClientMetadata[NamespaceOwned] != "" {
+		t.Fatalf("cluster-owned setupWithProxy(\"\") = (%#v, %v); want success without proxy metadata", got, err)
+	}
+}
+
+func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
+	binDir := t.TempDir()
+	stub := filepath.Join(binDir, "terraform")
+	script := "#!/bin/sh\nprintf 'ARGS:%s\\n' \"$*\"\n/usr/bin/env\n"
+	if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	workDir := t.TempDir()
+	t.Cleanup(func() { ClearTerraformExit(workDir) })
+
+	const proxyURL = "http://127.0.0.1:43210"
+	ambient := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"BUSBAR_ADMIN_TOKEN=ambient-secret",
+		"BUSBAR_ENDPOINT=https://busbar-admin.internal:8081",
+		"BUSBAR_CLIENT_CERT_PEM=cert",
+		"BUSBAR_CLIENT_KEY_PEM=key",
+		"BUSBAR_CA_CERT_PEM=ca",
+		"BUSBAR_INSECURE=true",
+		"HTTP_PROXY=http://ambient-proxy",
+		"HTTPS_PROXY=http://ambient-proxy",
+		"NO_PROXY=*",
+		"ALL_PROXY=socks5://ambient",
+		"TF_REATTACH_PROVIDERS=ambient-reattach",
+		"KEEP_VAR=keep-me",
+	}
+
+	assertIsolatedEnv := func(t *testing.T, out string) {
+		t.Helper()
+		lines := strings.Split(strings.TrimSpace(out), "\n")
+		seen := make(map[string]string, len(lines))
+		for _, line := range lines {
+			k, v, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			if strings.HasPrefix(strings.ToUpper(k), "BUSBAR_") || strings.EqualFold(k, "TF_REATTACH_PROVIDERS") || strings.EqualFold(k, "ALL_PROXY") {
+				t.Fatalf("sandboxed terraform inherited %q", line)
+			}
+			seen[k] = v
+		}
+		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			if seen[key] != proxyURL {
+				t.Errorf("%s = %q; want %q", key, seen[key], proxyURL)
+			}
+		}
+		for _, key := range []string{"NO_PROXY", "no_proxy"} {
+			if v, ok := seen[key]; !ok || v != "" {
+				t.Errorf("%s = (%q, present=%t); want empty string", key, v, ok)
+			}
+		}
+		if seen["KEEP_VAR"] != "keep-me" {
+			t.Errorf("KEEP_VAR = %q; want keep-me", seen["KEEP_VAR"])
+		}
+	}
+
+	t.Run("TerraformExecutor tenant isolates env", func(t *testing.T) {
+		cmd := TerraformExecutor(proxyURL).CommandContext(t.Context(), "terraform", "apply", "-json")
+		cmd.SetDir(workDir)
+		cmd.SetEnv(ambient)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("CombinedOutput failed: %v (%s)", err, out)
+		}
+		assertIsolatedEnv(t, string(out))
+	})
+
+	t.Run("TerraformExecutor cluster preserves env", func(t *testing.T) {
+		cmd := TerraformExecutor("").CommandContext(t.Context(), "terraform", "apply", "-json")
+		cmd.SetDir(workDir)
+		cmd.SetEnv(ambient)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("CombinedOutput failed: %v (%s)", err, out)
+		}
+		if !strings.Contains(string(out), "BUSBAR_ADMIN_TOKEN=ambient-secret\n") {
+			t.Fatalf("cluster executor stripped BUSBAR_ADMIN_TOKEN: %s", out)
+		}
+	})
+
+	t.Run("RunTerraformInit tenant isolates env and cluster preserves env", func(t *testing.T) {
+		t.Setenv("BUSBAR_ADMIN_TOKEN", "ambient-secret")
+		t.Setenv("BUSBAR_ENDPOINT", "https://busbar-admin.internal:8081")
+		t.Setenv("NO_PROXY", "*")
+		t.Setenv("ALL_PROXY", "socks5://ambient")
+		t.Setenv("TF_REATTACH_PROVIDERS", "ambient-reattach")
+		t.Setenv("KEEP_VAR", "keep-me")
+
+		out, err := RunTerraformInit(t.Context(), workDir, proxyURL, false)
+		if err != nil {
+			t.Fatalf("RunTerraformInit(tenant) failed: %v (%s)", err, out)
+		}
+		if !strings.Contains(string(out), "ARGS:init -input=false\n") {
+			t.Fatalf("unexpected RunTerraformInit args: %s", out)
+		}
+		assertIsolatedEnv(t, string(out))
+
+		out, err = RunTerraformInit(t.Context(), workDir, "", true)
+		if err != nil {
+			t.Fatalf("RunTerraformInit(cluster) failed: %v (%s)", err, out)
+		}
+		if !strings.Contains(string(out), "ARGS:init -input=false -upgrade\n") {
+			t.Fatalf("unexpected RunTerraformInit upgrade args: %s", out)
+		}
+		if !strings.Contains(string(out), "BUSBAR_ADMIN_TOKEN=ambient-secret\n") {
+			t.Fatalf("cluster RunTerraformInit stripped BUSBAR_ADMIN_TOKEN: %s", out)
+		}
+	})
 }

@@ -9,6 +9,7 @@ const (
 	testConfig          = "config"
 	testFieldName       = "name"
 	testHook            = "hook"
+	testVirtualKeys     = "virtualkeys"
 	testRedactor        = "redactor"
 	testIssueSigV4      = "sigv4"
 	testIssueOther      = "other"
