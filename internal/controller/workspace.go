@@ -175,8 +175,8 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
 	if err != nil {
 		return err
 	}
-	if tr.GetTerraformResourceType() == configKind && externalName != "" && externalName != configExternalName {
-		return errors.New("config adoption requires external-name: config")
+	if err := validateExternalName(tr, externalName); err != nil {
+		return err
 	}
 	if canReuseState(state, tr, externalName) {
 		return nil
@@ -188,6 +188,24 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
 		return err
 	}
 	return seedWorkspaceState(ctx, path, externalName, producer)
+}
+
+func validateExternalName(tr resource.Terraformed, externalName string) error {
+	if externalName == "" {
+		return nil
+	}
+	switch tr.GetTerraformResourceType() {
+	case configKind:
+		if externalName != configExternalName {
+			return errors.New("config adoption requires external-name: config")
+		}
+	case hookKind:
+		ns := tr.GetNamespace()
+		if ns != "" && !strings.HasPrefix(externalName, ns+"-") && tr.GetAnnotations()[hookAdoptAnnotation] != "true" {
+			return errors.New("namespaced Hook external-name must start with '<namespace>-' or set busbar.crossplane.io/adopt-existing-hook=true")
+		}
+	}
+	return nil
 }
 
 func seedWorkspaceState(ctx context.Context, path, externalName string, producer *terraform.FileProducer) error {
