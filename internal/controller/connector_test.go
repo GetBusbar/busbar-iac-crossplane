@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
 	"github.com/GetBusbar/busbar-iac-crossplane/config"
@@ -219,5 +220,120 @@ func TestRevokeUnpublishedKeyReportsGuardRestoreSeparately(t *testing.T) {
 	if msg := err.Error(); !strings.Contains(msg, "newly minted key revoked") || !strings.Contains(msg, "restore workspace destroy guard") ||
 		strings.Contains(msg, "revocation failed") || strings.Contains(msg, "manual cleanup") {
 		t.Fatalf("revokeUnpublishedKey = %q; want a revoked key with a separate guard-restore failure", msg)
+	}
+}
+
+func TestVirtualKeyCreateOutcomeUnknownPersistsAfterCallerCancel(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := namespaced.SchemeBuilder.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "vk-sigterm", Namespace: testTeamANamespace, UID: uuid.NewUUID()}}
+	key.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "vk-sigterm-secret"})
+	if err := kube.Create(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	external := &externalClient{kube: kube, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+		CreateFn: func(context.Context, xpresource.Managed) (managed.ExternalCreation, error) {
+			cancel()
+			return managed.ExternalCreation{}, fmt.Errorf("terraform apply: %w", context.DeadlineExceeded)
+		},
+	}}
+	if _, err := external.Create(ctx, key); !errors.Is(err, errCreateOutcomeUnknown) {
+		t.Fatalf("Create = %v; want errCreateOutcomeUnknown", err)
+	}
+	fresh := &namespaced.VirtualKey{}
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
+		t.Fatalf("create-outcome-unknown annotation was not persisted after caller cancel")
+	}
+}
+
+func TestVirtualKeyAmbiguousApplyDeletionGuardAndRecovery(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := namespaced.SchemeBuilder.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+
+	key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "vk-pending", Namespace: testTeamANamespace, UID: uuid.NewUUID()}}
+	key.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "vk-pending-secret"})
+	if err := kube.Create(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Remove(key) })
+	dir := prepareWorkspaceFixture(t, store, key, nopSecretClient{})
+	if err := writeJSON(filepath.Join(dir, stateFilename), fixtureState(`{"id":"terraform-mint-123"}`)); err != nil {
+		t.Fatal(err)
+	}
+	external := &externalClient{kube: kube, store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+		CreateFn: func(context.Context, xpresource.Managed) (managed.ExternalCreation, error) {
+			return managed.ExternalCreation{}, errors.New("terraform apply failed after gateway 502")
+		},
+		ObserveFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
+			meta.SetExternalName(mg, recordedID)
+			return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
+		},
+	}}
+	// Pending mint identity in state must mark create-outcome-unknown even without deadline expiry.
+	if _, err := external.Create(t.Context(), key); !errors.Is(err, errCreateOutcomeUnknown) {
+		t.Fatalf("Create with pending mint state = %v; want errCreateOutcomeUnknown", err)
+	}
+	// Deleting with create-outcome-unknown and no state/external-name must refuse silent finalization.
+	stuck := key.DeepCopy()
+	stuck.UID = uuid.NewUUID()
+	now := metav1.Now()
+	stuck.SetDeletionTimestamp(&now)
+	if _, err := external.Observe(t.Context(), stuck); !errors.Is(err, errCreateOutcomeUnknown) {
+		t.Fatalf("Observe on deleting outcome-unknown key = %v; want errCreateOutcomeUnknown", err)
+	}
+	// Once refresh resolves the pending mint and sets external-name, Observe clears the marker.
+	obs, err := external.Observe(t.Context(), key)
+	if err != nil || !obs.ResourceExists {
+		t.Fatalf("Observe recovery = (%+v, %v); want ResourceExists=true", obs, err)
+	}
+	fresh := &namespaced.VirtualKey{}
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
+		t.Fatalf("create-outcome-unknown annotation not cleared after refresh resolution: %v", fresh.Annotations)
+	}
+}
+
+func TestCleanupOrphanWorkspaceOnObserveFailure(t *testing.T) {
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: "orphan-hook", UID: uuid.NewUUID()}}
+	t.Cleanup(func() { _ = store.Remove(hook) })
+	dir := prepareWorkspaceFixture(t, store, hook, nopSecretClient{})
+	external := &externalClient{store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+		ObserveFn: func(context.Context, xpresource.Managed) (managed.ExternalObservation, error) {
+			return managed.ExternalObservation{}, errors.New("unauthorized")
+		},
+	}}
+	if _, err := external.Observe(t.Context(), hook); err == nil {
+		t.Fatal("expected Observe error")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace %s leaked after unfinalized Observe failure: %v", dir, err)
 	}
 }

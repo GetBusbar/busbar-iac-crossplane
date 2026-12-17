@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
+	xpmeta "github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -522,6 +523,26 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 		}
 	})
 
+	t.Run("allowlist cannot permit private IPs or cluster-internal hosts", func(t *testing.T) {
+		const allowlist = "10.96.0.1, 127.0.0.1, kubernetes.default.svc"
+		t.Setenv(envAllowedEndpointHosts, allowlist)
+		for _, target := range []struct {
+			endpoint  string
+			authority string
+		}{
+			{"https://10.96.0.1:8081", "10.96.0.1:8081"},
+			{"https://127.0.0.1:8081", "127.0.0.1:8081"},
+			{"https://kubernetes.default.svc", "kubernetes.default.svc:443"},
+		} {
+			if err := validateNamespacedEndpoint(target.endpoint, allowlist); err == nil {
+				t.Fatalf("validateNamespacedEndpoint(%q) = nil; want error despite allowlist", target.endpoint)
+			}
+			if _, err := connectDestination(target.authority, allowlist); err == nil {
+				t.Fatalf("connectDestination(%q) = nil; want error despite allowlist", target.authority)
+			}
+		}
+	})
+
 	t.Run("proxy dialer rejects non-loopback restricted prefixes", func(t *testing.T) {
 		dialer := newProxyDialer()
 		for _, target := range []string{
@@ -540,4 +561,37 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDeletingExternalResourceWithCreateMarkerAndStaleUsageUID(t *testing.T) {
+	now := metav1.Now()
+	vk := &namespacedbusbar.VirtualKey{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         testTeamA,
+			Name:              "failed-vk",
+			UID:               "uid-failed-vk",
+			DeletionTimestamp: &now,
+			Annotations:       map[string]string{xpmeta.AnnotationKeyExternalCreatePending: "2026-12-17T00:00:00Z"},
+		},
+	}
+	if !deletingExternalResource(vk, true) {
+		t.Fatal("deletingExternalResource = false for deleting VirtualKey with create-pending marker")
+	}
+	grants := []namespacedv1beta1.DeletionGrant{{ResourceUID: "uid-failed-vk", ExternalName: ""}}
+	if !deletionGranted(grants, vk, true) {
+		t.Fatal("deletionGranted = false for matching UID grant with empty externalName")
+	}
+
+	u := &namespacedv1beta1.ProviderConfigUsage{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:   testTeamA,
+			Name:        "uid-failed-vk",
+			Annotations: map[string]string{providerConfigUIDAnnotation: "old-uid"},
+		},
+	}
+	u.SetProviderConfigReference(xpv1.ProviderConfigReference{Kind: namespacedv1beta1.ProviderConfigKind, Name: testDefault})
+	tracker := &labelSafeUsageClient{configKind: namespacedv1beta1.ProviderConfigKind, configName: testDefault, configUID: "new-uid"}
+	if !tracker.needsConfigUID(u) {
+		t.Fatal("needsConfigUID = false when usage carries stale ProviderConfig UID")
+	}
 }

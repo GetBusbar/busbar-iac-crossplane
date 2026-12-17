@@ -385,8 +385,13 @@ func clearStaleUsage(ctx context.Context, c client.Client, reader client.Reader,
 	return client.IgnoreNotFound(c.Delete(ctx, usage, client.Preconditions{UID: &uid, ResourceVersion: &version}))
 }
 
+func hasCreateMarker(mg resource.Managed) bool {
+	ann := mg.GetAnnotations()
+	return ann[meta.AnnotationKeyExternalCreatePending] != "" || ann[meta.AnnotationKeyExternalCreateSucceeded] != ""
+}
+
 func deletingExternalResource(mg resource.Managed, managementPoliciesEnabled bool) bool {
-	if !meta.WasDeleted(mg) || meta.GetExternalName(mg) == "" {
+	if !meta.WasDeleted(mg) || (meta.GetExternalName(mg) == "" && !hasCreateMarker(mg)) {
 		return false
 	}
 	if policies := mg.GetManagementPolicies(); explicitManagementPolicies(policies, managementPoliciesEnabled) {

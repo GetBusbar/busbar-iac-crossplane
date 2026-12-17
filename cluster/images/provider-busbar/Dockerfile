@@ -36,7 +36,7 @@ RUN set -eu \
   && chmod 0755 /out/terraform
 
 FROM alpine:3.23.4
-RUN apk --no-cache add ca-certificates bash
+RUN apk --no-cache add ca-certificates bash tini
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -80,4 +80,4 @@ ENV TERRAFORM_NATIVE_PROVIDER_PATH=${PLUGIN_DIR}/${TERRAFORM_NATIVE_PROVIDER_BIN
 USER ${USER_ID}
 EXPOSE 8080
 
-ENTRYPOINT ["provider"]
+ENTRYPOINT ["/sbin/tini", "--", "provider"]

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	kexec "k8s.io/utils/exec"
 
 	clusterv1alpha1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
@@ -77,7 +80,7 @@ func (s *WorkspaceStore) Remove(obj xpresource.Object) error {
 }
 
 func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretClient, tr resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (*terraform.Workspace, error) {
-	dir, err := s.prepare(ctx, secrets, tr, setup, cfg)
+	dir, extraSecrets, err := s.prepareWithSecrets(ctx, secrets, tr, setup, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -91,28 +94,134 @@ func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretC
 			return nil, err
 		}
 	}
-	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(terraformOutputFilter(setup))), nil
+	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(terraformOutputFilter(setup, extraSecrets...))), nil
 }
 
-func terraformOutputFilter(setup terraform.Setup) func(string) string {
+func terraformOutputFilter(setup terraform.Setup, extraSecrets ...string) func(string) string {
+	variants := collectRedactionVariants(setup, extraSecrets)
 	return func(output string) string {
-		for _, value := range setup.Configuration {
-			if literal, ok := value.(string); ok && literal != "" {
-				output = strings.ReplaceAll(output, clients.EscapeTerraformTemplate(literal), "REDACTED")
-				output = strings.ReplaceAll(output, literal, "REDACTED")
-			}
+		output = stripDiagnosticSnippets(output)
+		for _, v := range variants {
+			output = strings.ReplaceAll(output, v, "REDACTED")
 		}
 		return output
 	}
 }
 
+func collectRedactionVariants(setup terraform.Setup, extraSecrets []string) []string {
+	seen := make(map[string]struct{})
+	add := func(s string) {
+		if s == "" {
+			return
+		}
+		seen[s] = struct{}{}
+	}
+	addWithEncodings := func(literal string) {
+		if literal == "" {
+			return
+		}
+		add(literal)
+		escaped := clients.EscapeTerraformTemplate(literal)
+		add(escaped)
+		for _, base := range []string{literal, escaped} {
+			for _, htmlEscape := range []bool{true, false} {
+				lvl1 := jsonStringInner(base, htmlEscape)
+				add(lvl1)
+				if lvl1 != "" {
+					add(jsonStringInner(lvl1, true))
+					add(jsonStringInner(lvl1, false))
+				}
+			}
+		}
+	}
+	for _, value := range setup.Configuration {
+		if literal, ok := value.(string); ok {
+			addWithEncodings(literal)
+		}
+	}
+	for _, secret := range extraSecrets {
+		addWithEncodings(secret)
+	}
+	variants := make([]string, 0, len(seen))
+	for v := range seen {
+		variants = append(variants, v)
+	}
+	// Replace longest variants first so double-escaped and full literals win over substrings.
+	sort.Slice(variants, func(i, j int) bool {
+		if len(variants[i]) != len(variants[j]) {
+			return len(variants[i]) > len(variants[j])
+		}
+		return variants[i] < variants[j]
+	})
+	return variants
+}
+
+func jsonStringInner(s string, escapeHTML bool) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(escapeHTML)
+	if err := enc.Encode(s); err != nil {
+		return ""
+	}
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if len(b) < 2 {
+		return ""
+	}
+	return string(b[1 : len(b)-1])
+}
+
+// stripDiagnosticSnippets removes diagnostic.snippet from Terraform -json log
+// lines so a single-line main.tf.json quote never dumps credentials or secrets.
+func stripDiagnosticSnippets(output string) string {
+	if !strings.Contains(output, `"snippet"`) {
+		return output
+	}
+	lines := strings.Split(output, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "{") || !strings.Contains(trimmed, `"snippet"`) {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			continue
+		}
+		diag, ok := obj["diagnostic"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, hasSnippet := diag["snippet"]; !hasSnippet {
+			continue
+		}
+		delete(diag, "snippet")
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(obj); err != nil {
+			continue
+		}
+		lines[i] = strings.TrimSuffix(buf.String(), "\n")
+		changed = true
+	}
+	if !changed {
+		return output
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretClient, original resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (string, error) {
+	dir, _, err := s.prepareWithSecrets(ctx, secrets, original, setup, cfg)
+	return dir, err
+}
+
+func (s *WorkspaceStore) prepareWithSecrets(ctx context.Context, secrets resource.SecretClient, original resource.Terraformed, setup terraform.Setup, cfg *config.Resource) (string, []string, error) {
 	if original.GetUID() == "" {
-		return "", errors.New("workspace requires a resource UID")
+		return "", nil, errors.New("workspace requires a resource UID")
 	}
 	tr, ok := original.DeepCopyObject().(resource.Terraformed)
 	if !ok {
-		return "", errors.New("cannot copy terraformed resource")
+		return "", nil, errors.New("cannot copy terraformed resource")
 	}
 	tr.SetName(terraformLabel(tr.GetName()))
 	clearOverlappingInitParameters(tr)
@@ -125,17 +234,92 @@ func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretCli
 	}
 	dir := workspaceDir(tr)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	secretClient := secrets
+	if !meta.WasDeleted(tr) {
+		if reqRef := activeForProviderSecretRef(tr); reqRef != nil {
+			secretClient = &strictSecretClient{SecretClient: secrets, required: *reqRef}
+		}
 	}
 	_, hasID := cfg.TerraformResource.Schema["id"]
-	producer, err := terraform.NewFileProducer(ctx, secrets, dir, tr, setup, cfg, terraform.WithFileProducerFeatures(s.flags), terraform.WithHasIDAttribute(hasID))
+	producer, err := terraform.NewFileProducer(ctx, secretClient, dir, tr, setup, cfg, terraform.WithFileProducerFeatures(s.flags), terraform.WithHasIDAttribute(hasID))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := prepareState(ctx, producer, original); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return dir, writeMainTF(dir, producer)
+	if err := writeMainTF(dir, producer); err != nil {
+		return "", nil, err
+	}
+	return dir, extractResourceSensitiveValues(producer), nil
+}
+
+func extractResourceSensitiveValues(producer *terraform.FileProducer) []string {
+	kind := producer.Resource.GetTerraformResourceType()
+	attribute := sensitiveInputAttribute(kind)
+	if attribute == "" {
+		return nil
+	}
+	main, _ := producer.BuildMainTF()[terraformResourceKey].(map[string]any)
+	instances, _ := main[kind].(map[string]any)
+	desired, _ := instances[producer.Resource.GetName()].(map[string]any)
+	val, ok := desired[attribute].(string)
+	if !ok || val == "" {
+		return nil
+	}
+	return []string{unescapeTerraformLiteral.Replace(val)}
+}
+
+func activeForProviderSecretRef(tr resource.Terraformed) *xpv1.SecretKeySelector {
+	switch obj := tr.(type) {
+	case *clusterv1alpha1.Hook:
+		return obj.Spec.ForProvider.SettingsSecretRef
+	case *namespacedv1alpha1.Hook:
+		return localSecretKeySelector(obj.GetNamespace(), obj.Spec.ForProvider.SettingsSecretRef)
+	case *clusterv1alpha1.Config:
+		return obj.Spec.ForProvider.DocumentSecretRef
+	case *namespacedv1alpha1.Config:
+		return localSecretKeySelector(obj.GetNamespace(), obj.Spec.ForProvider.DocumentSecretRef)
+	default:
+		return nil
+	}
+}
+
+func localSecretKeySelector(namespace string, sel *xpv1.LocalSecretKeySelector) *xpv1.SecretKeySelector {
+	if sel == nil {
+		return nil
+	}
+	return &xpv1.SecretKeySelector{
+		SecretReference: xpv1.SecretReference{Namespace: namespace, Name: sel.Name},
+		Key:             sel.Key,
+	}
+}
+
+// strictSecretClient turns missing Secrets or absent keys for active forProvider
+// references into explicit non-NotFound errors so Upjet does not silently
+// substitute an empty string.
+type strictSecretClient struct {
+	resource.SecretClient
+	required xpv1.SecretKeySelector
+}
+
+func (c *strictSecretClient) GetSecretValue(ctx context.Context, sel xpv1.SecretKeySelector) ([]byte, error) {
+	if sel != c.required {
+		return c.SecretClient.GetSecretValue(ctx, sel)
+	}
+	val, err := c.SecretClient.GetSecretValue(ctx, sel)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("referenced Secret %s/%s (key %q) not found", sel.Namespace, sel.Name, sel.Key)
+		}
+		return nil, err
+	}
+	if val == nil {
+		return nil, fmt.Errorf("referenced Secret %s/%s is missing key %q", sel.Namespace, sel.Name, sel.Key)
+	}
+	return val, nil
 }
 
 func clearOverlappingInitParameters(tr resource.Terraformed) {
@@ -321,6 +505,9 @@ func markSensitiveRotation(attrs map[string]any, producer *terraform.FileProduce
 	instances := main[kind].(map[string]any)
 	desired := instances[producer.Resource.GetName()].(map[string]any)
 	attribute := sensitiveInputAttribute(kind)
+	if lifecycleIgnoresAttribute(desired, attribute) {
+		return false
+	}
 	value, ok := desired[attribute].(string)
 	if !ok {
 		return false
@@ -331,6 +518,28 @@ func markSensitiveRotation(attrs map[string]any, producer *terraform.FileProduce
 	}
 	attrs[attribute] = sensitiveRotationSentinel(value)
 	return true
+}
+
+func lifecycleIgnoresAttribute(desired map[string]any, attribute string) bool {
+	lifecycle, _ := desired["lifecycle"].(map[string]any)
+	if lifecycle == nil {
+		return false
+	}
+	switch raw := lifecycle["ignore_changes"].(type) {
+	case []string:
+		for _, item := range raw {
+			if item == attribute {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range raw {
+			if s, ok := item.(string); ok && s == attribute {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Keep the sentinel distinct even if the provider compares JSON structurally.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -778,28 +779,34 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 			if err := corev1.AddToScheme(scheme); err != nil {
 				t.Fatal(err)
 			}
+			if err := namespaced.SchemeBuilder.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app", UID: uuid.NewUUID()}}
 			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
-			attempts := 0
-			kube := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
-				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			secretAttempts := 0
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, target client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) != 0 {
 						return nil
 					}
 					if ctx.Err() != nil {
-						t.Fatalf("publication inherited canceled context: %v", ctx.Err())
+						t.Fatalf("detached patch inherited canceled context: %v", ctx.Err())
 					}
 					if _, bounded := ctx.Deadline(); !bounded {
-						t.Fatal("publication has no deadline")
+						t.Fatal("detached patch has no deadline")
 					}
-					attempts++
+					if _, isSecret := target.(*corev1.Secret); !isSecret {
+						return c.Patch(ctx, target, patch, opts...)
+					}
+					secretAttempts++
 					if !tc.conflictOnce {
 						return writeErr
 					}
-					if attempts == 1 {
+					if secretAttempts == 1 {
 						// Advance the stored resourceVersion to cause an optimistic-lock conflict.
 						current := &corev1.Secret{}
-						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+						if err := c.Get(ctx, client.ObjectKeyFromObject(target), current); err != nil {
 							t.Fatal(err)
 						}
 						meta.AddAnnotations(current, map[string]string{"fixture": "concurrent-write"})
@@ -807,7 +814,7 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					return c.Patch(ctx, obj, patch, opts...)
+					return c.Patch(ctx, target, patch, opts...)
 				},
 			}).Build()
 			ctx, cancel := context.WithCancel(t.Context())
@@ -853,14 +860,19 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 			}}
 			got, err := external.Create(ctx, obj)
 			if tc.conflictOnce {
-				if err != nil || attempts != 2 || executor.CommandCalls != 0 {
-					t.Fatalf("publication after conflict: %v (%d attempts, %d revocations)", err, attempts, executor.CommandCalls)
+				if err != nil || secretAttempts != 2 || executor.CommandCalls != 0 {
+					t.Fatalf("publication after conflict: %v (%d attempts, %d revocations)", err, secretAttempts, executor.CommandCalls)
 				}
 				secret := &corev1.Secret{}
 				ref := obj.GetWriteConnectionSecretToReference()
 				if err := kube.Get(t.Context(), client.ObjectKey{Namespace: obj.GetNamespace(), Name: ref.Name}, secret); err != nil ||
 					string(secret.Data[testCredential]) != testMinted || secret.Annotations["fixture"] != "concurrent-write" {
 					t.Fatalf("credential or concurrent metadata was lost: %v", err)
+				}
+				fresh := &namespaced.VirtualKey{}
+				if err := kube.Get(t.Context(), client.ObjectKeyFromObject(obj), fresh); err != nil ||
+					meta.GetExternalName(fresh) != recordedID || fresh.Annotations[meta.AnnotationKeyExternalCreateSucceeded] == "" {
+					t.Fatalf("detached external-name persistence missing: %v, annotations=%v", err, fresh.Annotations)
 				}
 				return
 			}
@@ -1505,5 +1517,90 @@ func TestDeletingInterruptedCreatePreservesAndDeletesMintedKey(t *testing.T) {
 	}
 	if !deleted {
 		t.Fatal("Delete did not destroy state-recorded key from interrupted create")
+	}
+}
+
+func TestTerraformOutputFilterStripsSnippetAndRedactsMultilineAndInputs(t *testing.T) {
+	pem := "-----BEGIN PRIVATE KEY-----\nLINE1\\A\"B<C>&D\n-----END PRIVATE KEY-----"
+	settings := `{"api_key":"sk-live-secret","tag":"a&b"}`
+	setup := terraform.Setup{
+		Configuration: terraform.ProviderConfiguration{
+			"token":          "admin-tok",
+			"client_key_pem": pem,
+		},
+	}
+	filter := terraformOutputFilter(setup, settings)
+
+	// 1. JSON diagnostic with diagnostic.snippet quoting single-line main.tf.json.
+	diagLine := `{"@level":"error","diagnostic":{"severity":"error","summary":"rejected","snippet":{"code":"{\"resource\":{\"busbar_hook\":{\"h\":{\"settings\":\"{\\\"api_key\\\":\\\"sk-live-secret\\\"}\"}}}}"}}}`
+	filtered := filter(diagLine)
+	if strings.Contains(filtered, "snippet") || strings.Contains(filtered, "sk-live-secret") {
+		t.Fatalf("diagnostic snippet or sensitive input leaked: %s", filtered)
+	}
+
+	// 2. Multi-line PEM encoded at 1-level and 2-level JSON strings (HTML-escaped and raw).
+	lvl1 := jsonStringInner(pem, true)
+	lvl2 := jsonStringInner(lvl1, false)
+	rawLine := fmt.Sprintf("raw=%s lvl1=%s lvl2=%s settings=%s", pem, lvl1, lvl2, jsonStringInner(settings, true))
+	redacted := filter(rawLine)
+	for _, leaked := range []string{"BEGIN PRIVATE KEY", "LINE1", "sk-live-secret"} {
+		if strings.Contains(redacted, leaked) {
+			t.Fatalf("secret fragment %q leaked in %q", leaked, redacted)
+		}
+	}
+}
+
+func TestInitOnlySensitiveSecretSkipsRotationSentinel(t *testing.T) {
+	flags := &feature.Flags{}
+	flags.Enable(feature.EnableBetaManagementPolicies)
+	store := NewWorkspaceStore(logging.NewNopLogger(), flags)
+	hook := &namespaced.Hook{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "init-only", UID: uuid.NewUUID()},
+		Spec: namespaced.HookSpec{
+			InitProvider: namespaced.HookInitParameters{
+				SettingsSecretRef: &xpv1.LocalSecretKeySelector{
+					LocalSecretReference: xpv1.LocalSecretReference{Name: "hook-init"},
+					Key:                  "settings",
+				},
+			},
+		},
+	}
+	meta.SetExternalName(hook, "team.init-only")
+	t.Cleanup(func() { _ = store.Remove(hook) })
+	secrets := workspaceSecretFixture{
+		ref:  xpv1.SecretReference{Namespace: "team", Name: "hook-init"},
+		data: map[string][]byte{"settings": []byte(`{"threshold":1}`)},
+	}
+	dir := prepareWorkspaceFixture(t, store, hook, secrets)
+	state, err := readState(filepath.Join(dir, stateFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attrs map[string]any
+	if err := json.Unmarshal(state.GetAttributes(), &attrs); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := attrs[settingsAttribute].(string); got != `{"threshold":1}` {
+		t.Fatalf("init-only settings seeded as %q; want original init value without rotation sentinel", got)
+	}
+}
+
+func TestStrictSecretClientRejectsMissingSecretOrKey(t *testing.T) {
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	hook := &namespaced.Hook{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "missing-sec", UID: uuid.NewUUID()},
+		Spec: namespaced.HookSpec{
+			ForProvider: namespaced.HookParameters{
+				SettingsSecretRef: &xpv1.LocalSecretKeySelector{
+					LocalSecretReference: xpv1.LocalSecretReference{Name: "absent-secret"},
+					Key:                  "settings",
+				},
+			},
+		},
+	}
+	t.Cleanup(func() { _ = store.Remove(hook) })
+	cfg := config.GetProvider().Resources[hookKind]
+	if _, err := store.prepare(t.Context(), nopSecretClient{}, hook, fixtureSetup(), cfg); err == nil || !strings.Contains(err.Error(), "missing key") {
+		t.Fatalf("prepare with missing key = %v; want explicit missing-key error", err)
 	}
 }

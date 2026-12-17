@@ -5,8 +5,10 @@ provider_source=${1:?missing Terraform provider source}
 provider_docs=${2:?missing Terraform provider docs path}
 root=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d "${TMPDIR:-/tmp}/busbar-generation.XXXXXXXX")
+backup=$(mktemp -d "$root/.generate-backup.XXXXXXXX")
 outputs=(apis internal/controller package/crds examples-generated config/provider-metadata.yaml config/schema.json)
 absent=()
+backed_up=()
 
 cleanup() {
     result=$?
@@ -16,17 +18,18 @@ cleanup() {
             [ -n "$output" ] || continue
             rm -rf "$root/$output"
         done
-        for output in "${outputs[@]}"; do
-            if [ -e "$stage/previous/$output" ]; then
+        for output in "${backed_up[@]-}"; do
+            [ -n "$output" ] || continue
+            if [ -e "$backup/$output" ]; then
                 rm -rf "$root/$output"
-                mv "$stage/previous/$output" "$root/$output" || {
-                    printf 'Could not restore %s. Backup is at %s\n' "$output" "$stage/previous/$output" >&2
+                mv "$backup/$output" "$root/$output" || {
+                    printf 'Could not restore %s. Backup is at %s\n' "$output" "$backup/$output" >&2
                     exit 1
                 }
             fi
         done
     fi
-    rm -rf "$stage"
+    rm -rf "$stage" "$backup"
     exit "$result"
 }
 trap cleanup EXIT
@@ -52,11 +55,12 @@ find "$stage/apis" "$stage/internal/controller" -type d -empty -delete
 
 for output in "${outputs[@]}"; do
     test -e "$stage/$output"
-    mkdir -p "$stage/previous/$(dirname "$output")"
+    mkdir -p "$backup/$(dirname "$output")"
 done
 for output in "${outputs[@]}"; do
     if [ -e "$root/$output" ]; then
-        mv "$root/$output" "$stage/previous/$output"
+        mv "$root/$output" "$backup/$output"
+        backed_up+=("$output")
     else
         absent+=("$output")
     fi

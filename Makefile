@@ -2,7 +2,8 @@
 # Setup Project
 
 PROJECT_NAME ?= provider-busbar
-PROJECT_REPO ?= github.com/GetBusbar/$(PROJECT_NAME)
+PROJECT_REPO ?= github.com/GetBusbar/busbar-iac-crossplane
+GO_PROJECT := github.com/GetBusbar/busbar-iac-crossplane
 
 export TERRAFORM_VERSION ?= 1.5.7
 

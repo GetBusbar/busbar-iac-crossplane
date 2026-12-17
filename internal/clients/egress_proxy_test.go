@@ -206,17 +206,22 @@ func TestTenantTerraformEnvironment(t *testing.T) {
 		"NO_PROXY=*", "http_proxy=http://old", "TF_REATTACH_PROVIDERS=old", "TF_CLI_CONFIG_FILE=/mirror",
 	}, "http://proxy")
 	for _, line := range env {
-		if strings.HasPrefix(line, "BUSBAR_") || strings.Contains(line, "=old") || strings.HasSuffix(line, "=*") {
+		if strings.HasPrefix(line, "BUSBAR_") || strings.Contains(line, "old") || strings.HasSuffix(line, "=*") {
 			t.Fatalf("ambient subprocess setting retained: %s", line)
 		}
 	}
 	for _, want := range []string{"HTTP_PROXY=http://proxy", "HTTPS_PROXY=http://proxy", "http_proxy=http://proxy", "https_proxy=http://proxy", "NO_PROXY=", "no_proxy=", "TF_CLI_CONFIG_FILE=/mirror"} {
+		key, _, _ := strings.Cut(want, "=")
+		count := 0
 		found := false
 		for _, line := range env {
+			if k, _, _ := strings.Cut(line, "="); k == key {
+				count++
+			}
 			found = found || line == want
 		}
-		if !found {
-			t.Errorf("missing %s", want)
+		if !found || count != 1 {
+			t.Errorf("env %s: found=%t count=%d (want 1)", want, found, count)
 		}
 	}
 }
