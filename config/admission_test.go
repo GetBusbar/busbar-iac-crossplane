@@ -153,25 +153,35 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 
 	for _, group := range []string{testClusterGroup, testNamespacedGroup} {
 		for _, tc := range []struct {
+			name      string
 			resource  string
 			original  map[string]any
 			immutable map[string]any
 			mutable   map[string]any
 		}{
 			{
+				name:      "virtualkeys",
 				resource:  "virtualkeys",
 				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "expiresIn": "90d", "issue": testIssueSigV4, "labels": map[string]any{"team": "core"}},
 				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "expiresIn": "30d", "issue": testIssueOther, "labels": map[string]any{"team": "edge"}},
 				mutable:   map[string]any{"group": "engineering", "enabled": false},
 			},
 			{
+				name:      "virtualkeys-expiresAt",
+				resource:  "virtualkeys",
+				original:  map[string]any{testFieldName: "checkout-expiring", "allowedPools": []any{"primary"}, "expiresAt": float64(1800000000)},
+				immutable: map[string]any{"expiresAt": float64(1900000000)},
+				mutable:   map[string]any{"group": "engineering", "enabled": false},
+			},
+			{
+				name:      "hooks",
 				resource:  "hooks",
 				original:  map[string]any{testFieldName: "ranker", "module": "plugin", "kind": "gate", "prompt": "ro", "user": "ro"},
 				immutable: map[string]any{"kind": "tap", "prompt": "no", "user": "no"},
 				mutable:   map[string]any{"priority": float64(10)},
 			},
 		} {
-			t.Run(group+"/"+tc.resource, func(t *testing.T) {
+			t.Run(group+"/"+tc.name, func(t *testing.T) {
 				structural := structuralSchema(t, servedSchema(t, group+"_"+tc.resource, "v1alpha1"))
 				validator := schemacel.NewValidator(structural, true, 1_000_000)
 				if validator == nil {

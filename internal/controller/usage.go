@@ -3,8 +3,10 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -20,6 +22,7 @@ import (
 )
 
 type usageNamespaceKey struct{}
+type usageDeletingKey struct{}
 
 type usageManager struct {
 	manager.Manager
@@ -42,7 +45,13 @@ type usageClient struct {
 }
 
 func (c usageClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, options ...client.GetOption) error {
-	return c.reader.Get(ctx, key, obj, options...)
+	err := c.reader.Get(ctx, key, obj, options...)
+	if err == nil {
+		if deleting, ok := ctx.Value(usageDeletingKey{}).(*atomic.Bool); ok {
+			deleting.Store(!obj.GetDeletionTimestamp().IsZero())
+		}
+	}
+	return err
 }
 
 func (c usageClient) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
@@ -77,6 +86,14 @@ func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opt
 	if err != nil {
 		return err
 	}
+	deleting, err := c.isDeletingConfig(ctx, list, kind, opts.Namespace, name)
+	if err != nil {
+		return err
+	}
+	listReader := client.Reader(c.Client)
+	if deleting {
+		listReader = c.reader
+	}
 	// Query unmigrated legacy usages (without the hash label) before the hash
 	// query so migrated usages carrying both labels are not fetched twice and a
 	// concurrent backfill during the two LISTs cannot slip between them.
@@ -87,7 +104,7 @@ func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opt
 		selector.Add(hashReq...),
 	} {
 		opts.LabelSelector = query
-		if err := c.reader.List(ctx, list, opts); err != nil {
+		if err := listReader.List(ctx, list, opts); err != nil {
 			return err
 		}
 		items, err := meta.ExtractListWithAlloc(list)
@@ -143,9 +160,46 @@ func matchesUsage(obj client.Object, name, kind string) bool {
 	}
 }
 
-// ScopeUsage passes the reconciled config namespace to its usage-list client.
+func (c usageClient) isDeletingConfig(ctx context.Context, list client.ObjectList, kind, namespace, name string) (bool, error) {
+	if deleting, ok := ctx.Value(usageDeletingKey{}).(*atomic.Bool); ok {
+		return deleting.Load(), nil
+	}
+	obj := c.providerConfigObject(list, kind)
+	if obj == nil {
+		return false, nil
+	}
+	key := client.ObjectKey{Name: name}
+	if c.scoped {
+		key.Namespace = namespace
+	}
+	if err := c.reader.Get(ctx, key, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return !obj.GetDeletionTimestamp().IsZero(), nil
+}
+
+func (c usageClient) providerConfigObject(list client.ObjectList, kind string) client.Object {
+	switch kind {
+	case cluster.ProviderConfigKind:
+		if _, isCluster := list.(*cluster.ProviderConfigUsageList); isCluster {
+			return &cluster.ProviderConfig{}
+		}
+		return &namespaced.ProviderConfig{}
+	case namespaced.ClusterProviderConfigKind:
+		return &namespaced.ClusterProviderConfig{}
+	default:
+		return nil
+	}
+}
+
+// ScopeUsage passes the reconciled config namespace and deletion state to its usage-list client.
 func ScopeUsage(inner reconcile.Reconciler) reconcile.Reconciler {
 	return reconcile.Func(func(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-		return inner.Reconcile(context.WithValue(ctx, usageNamespaceKey{}, req.Namespace), req)
+		ctx = context.WithValue(ctx, usageNamespaceKey{}, req.Namespace)
+		ctx = context.WithValue(ctx, usageDeletingKey{}, new(atomic.Bool))
+		return inner.Reconcile(ctx, req)
 	})
 }

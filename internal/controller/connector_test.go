@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
 	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
 	"github.com/GetBusbar/busbar-iac-crossplane/config"
 	"github.com/GetBusbar/busbar-iac-crossplane/internal/clients"
@@ -213,7 +214,7 @@ func TestRevokeUnpublishedKeyReportsGuardRestoreSeparately(t *testing.T) {
 			return managed.ExternalDelete{}, nil
 		},
 	}}
-	err := external.revokeUnpublishedKey(t.Context(), obj, persistErr)
+	err := external.revokeUnpublishedKey(t.Context(), obj, "persist VirtualKey connection Secret", persistErr, nil)
 	if !revoked || !errors.Is(err, persistErr) {
 		t.Fatalf("revokeUnpublishedKey = %v (revoked=%t)", err, revoked)
 	}
@@ -335,5 +336,204 @@ func TestCleanupOrphanWorkspaceOnObserveFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("workspace %s leaked after unfinalized Observe failure: %v", dir, err)
+	}
+}
+
+func TestVirtualKeyCreateRealExecutorAmbiguity(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, namespaced.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config.GetProviderNamespaced().Resources[virtualKeyKind]
+	setupFn := func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
+		return terraform.Setup{
+			Version:     "1.5.7",
+			Requirement: terraform.ProviderRequirement{Source: testProviderSource, Version: "0.1.0"},
+			Configuration: terraform.ProviderConfiguration{
+				"endpoint": "https://busbar.example.com",
+				"token":    testAdminToken,
+			},
+			ClientMetadata: map[string]string{clients.NamespaceOwned: "http://127.0.0.1:1"},
+		}, nil
+	}
+
+	for _, tc := range []struct {
+		name        string
+		applyScript string
+		removeBin   bool
+		ambiguous   bool
+	}{
+		{
+			name:        "signal killed child",
+			applyScript: "kill -KILL $$",
+			ambiguous:   true,
+		},
+		{
+			name:        "gateway 502 diagnostic",
+			applyScript: `printf '%s\n' '{"@level":"error","diagnostic":{"severity":"error","summary":"gateway error","detail":"POST /api/v1/admin/keys returned 502 Bad Gateway"}}'; exit 1`,
+			ambiguous:   true,
+		},
+		{
+			name:        "non-json crash output",
+			applyScript: `printf 'connection reset by peer\n'; exit 1`,
+			ambiguous:   true,
+		},
+		{
+			name:        "definite 4xx rejection",
+			applyScript: `printf '%s\n' '{"@level":"error","diagnostic":{"severity":"error","summary":"busbar rejected request","detail":"POST /api/v1/admin/keys returned 400 Bad Request"}}'; exit 1`,
+			ambiguous:   false,
+		},
+		{
+			name:      "launch failure before start",
+			removeBin: true,
+			ambiguous: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir := t.TempDir()
+			countFile := filepath.Join(t.TempDir(), "apply-calls")
+			stub := filepath.Join(binDir, "terraform")
+			script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"init\" ]; then\n  exit 0\nfi\nprintf 'x' >> %q\n%s\n", countFile, tc.applyScript)
+			if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+			keyName := "vk-" + strings.ReplaceAll(tc.name, " ", "-")
+			key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: keyName, Namespace: testTeamANamespace, UID: uuid.NewUUID()}}
+			key.Spec.ForProvider.Name = &keyName
+			key.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: keyName + "-secret"})
+			if err := kube.Create(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(key) })
+
+			external, err := NewConnector(kube, store, setupFn, cfg).Connect(t.Context(), key)
+			if err != nil {
+				t.Fatalf("Connect failed: %v", err)
+			}
+			if tc.removeBin {
+				if err := os.Remove(stub); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", binDir)
+			}
+
+			_, createErr := external.Create(t.Context(), key)
+			if createErr == nil {
+				t.Fatal("Create succeeded; want error")
+			}
+			if errors.Is(createErr, errCreateOutcomeUnknown) != tc.ambiguous {
+				t.Fatalf("Create error = %v; want errCreateOutcomeUnknown=%t", createErr, tc.ambiguous)
+			}
+
+			fresh := &namespaced.VirtualKey{}
+			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), fresh); err != nil {
+				t.Fatal(err)
+			}
+			marked := fresh.GetAnnotations()[createOutcomeUnknownAnnotation] != ""
+			if marked != tc.ambiguous {
+				t.Fatalf("create-outcome-unknown persisted=%t, want %t (annotations=%v)", marked, tc.ambiguous, fresh.GetAnnotations())
+			}
+
+			if !tc.ambiguous {
+				return
+			}
+			if _, retryErr := external.Create(t.Context(), fresh); !errors.Is(retryErr, errCreateOutcomeUnknown) {
+				t.Fatalf("retry Create = %v; want errCreateOutcomeUnknown", retryErr)
+			}
+			callsRaw, err := os.ReadFile(countFile)
+			if err != nil || len(callsRaw) != 1 {
+				t.Fatalf("terraform apply ran %d times (%v); want 1", len(callsRaw), err)
+			}
+		})
+	}
+}
+
+func TestVirtualKeyPostPublishPersistExternalNameFailureClearsSecret(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, cluster.AddToScheme, namespaced.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patchErr := errors.New("external-name annotation patch rejected")
+	revokeErr := errors.New("gateway revoke failed")
+
+	for _, tc := range []struct {
+		name        string
+		deleteErr   error
+		wantCleared bool
+		wantSubstr  string
+	}{
+		{
+			name:        "revoked clears published secret",
+			deleteErr:   nil,
+			wantCleared: true,
+			wantSubstr:  "newly minted key revoked",
+		},
+		{
+			name:        "revocation failure preserves secret and names stage",
+			deleteErr:   revokeErr,
+			wantCleared: false,
+			wantSubstr:  "revocation failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: testAppName, UID: uuid.NewUUID()}}
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "post-publish-secret"})
+
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, target client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if _, isVK := target.(*namespaced.VirtualKey); isVK {
+						return patchErr
+					}
+					return c.Patch(ctx, target, patch, opts...)
+				},
+			}).Build()
+
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			dir := prepareWorkspaceFixture(t, store, obj, nopSecretClient{})
+
+			external := &externalClient{kube: kube, store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+				CreateFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+					if err := writeJSON(filepath.Join(dir, stateFilename), fixtureState(`{"id":"`+recordedID+`"}`)); err != nil {
+						t.Fatal(err)
+					}
+					meta.SetExternalName(mg, recordedID)
+					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{testCredential: []byte(testMinted)}}, nil
+				},
+				DeleteFn: func(context.Context, xpresource.Managed) (managed.ExternalDelete, error) {
+					return managed.ExternalDelete{}, tc.deleteErr
+				},
+			}}
+
+			_, err := external.Create(t.Context(), obj)
+			if !errors.Is(err, patchErr) {
+				t.Fatalf("Create error = %v; want %v", err, patchErr)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, "persist VirtualKey external-name:") || !strings.Contains(msg, tc.wantSubstr) {
+				t.Fatalf("Create error = %q; want prefix 'persist VirtualKey external-name:' and %q", msg, tc.wantSubstr)
+			}
+			if strings.Contains(msg, "persist VirtualKey connection Secret") {
+				t.Fatalf("Create error %q wrongly blamed Secret publication", msg)
+			}
+
+			secret := &corev1.Secret{}
+			key := client.ObjectKey{Namespace: testTeamNamespace, Name: "post-publish-secret"}
+			if err := kube.Get(t.Context(), key, secret); err != nil {
+				t.Fatalf("get connection Secret: %v", err)
+			}
+			if cleared := len(secret.Data) == 0; cleared != tc.wantCleared {
+				t.Fatalf("Secret data cleared=%t (len=%d), want %t", cleared, len(secret.Data), tc.wantCleared)
+			}
+		})
 	}
 }

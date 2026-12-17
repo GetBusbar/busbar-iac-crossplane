@@ -9,11 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	osexec "os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
@@ -219,6 +218,7 @@ func isReadOrDeleteOnly(mg xpresource.Managed) bool {
 
 func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
 	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
+	defer clearWorkspaceExit(mg)
 	tr, ok := mg.(resource.Terraformed)
 	if !ok {
 		return managed.ExternalObservation{}, errors.New("expected terraformed resource")
@@ -427,14 +427,23 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 		return e.createVirtualKey(ctx, mg, reserved)
 	}
 	creation, err := e.ExternalClient.Create(ctx, mg)
+	clearWorkspaceExit(mg)
 	if err != nil {
 		return creation, err
 	}
 	return creation, e.recordAppliedSensitiveDigest(ctx, mg)
 }
 
+func clearWorkspaceExit(mg xpresource.Managed) {
+	if mg != nil && mg.GetUID() != "" {
+		clients.ClearTerraformExit(workspaceDir(mg))
+	}
+}
+
 func (e *externalClient) createVirtualKey(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret) (managed.ExternalCreation, error) {
 	preCreate := mg.DeepCopyObject().(xpresource.Managed)
+	clearWorkspaceExit(mg)
+	defer clearWorkspaceExit(mg)
 	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), virtualKeyCreateTimeout)
 	defer cancel()
 	creation, err := e.ExternalClient.Create(createCtx, mg)
@@ -445,41 +454,53 @@ func (e *externalClient) createVirtualKey(ctx context.Context, mg xpresource.Man
 		return creation, err
 	}
 	if err := e.publishMintedCredentials(ctx, mg, reserved, creation.ConnectionDetails); err != nil {
-		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, err)
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, nil)
 	}
 	if err := e.persistMintedExternalName(ctx, preCreate, mg); err != nil {
-		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, err)
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey external-name", err, reserved)
 	}
 	return creation, nil
 }
 
-func virtualKeyApplyAmbiguous(createCtx context.Context, mg xpresource.Managed, applyErr error) bool {
-	if createCtx.Err() != nil || errors.Is(applyErr, context.DeadlineExceeded) || terminatedBySignal(applyErr) {
-		return true
-	}
-	tr, ok := mg.(resource.Terraformed)
-	if !ok || mg.GetUID() == "" {
+// definite4xxPattern matches HTTP 4xx rejection status codes in Terraform/provider
+// diagnostics while excluding 408 Request Timeout and 499 Client Closed Request,
+// as well as arbitrary numbers in IPs, ports, or durations.
+var definite4xxPattern = regexp.MustCompile(`(?i)(?:(?:http(?:/[0-9.]+)?|status(?:\s+code)?|returned|response|error|code)\s*[:=(\[]?\s*4(?:0[0-79]|1[0-7]|2[1-689]|31|51)\b|\b4(?:0[0-79]|1[0-7]|2[1-689]|31|51)\s+(?:bad request|unauthorized|forbidden|not found|method not allowed|not acceptable|conflict|gone|precondition failed|payload too large|content too large|request entity too large|unsupported media type|unprocessable|too many requests)\b|\bbusbar rejected\b[^0-9\n]{0,40}\b4(?:0[0-79]|1[0-7]|2[1-689]|31|51)\b)`)
+
+func isDefinite4xxRejection(err error) bool {
+	if err == nil {
 		return false
 	}
-	state, err := readState(filepath.Join(workspaceDir(tr), stateFilename))
-	return err == nil && stateIdentity(state, tr.GetTerraformResourceType()) != ""
+	return definite4xxPattern.MatchString(err.Error())
 }
 
-func terminatedBySignal(err error) bool {
-	var exitErr *osexec.ExitError
-	if errors.As(err, &exitErr) {
-		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-			return true
-		}
-		if exitErr.ExitCode() < 0 {
-			return true
-		}
+func readWorkspaceExitAndState(mg xpresource.Managed) (clients.TerraformExit, bool, bool) {
+	tr, ok := mg.(resource.Terraformed)
+	if !ok || mg.GetUID() == "" {
+		return clients.TerraformExit{}, false, false
 	}
-	var codeErr kexec.CodeExitError
-	if errors.As(err, &codeErr) && codeErr.Code < 0 {
+	dir := workspaceDir(tr)
+	exit, hasExit := clients.TakeTerraformExit(dir)
+	state, err := readState(filepath.Join(dir, stateFilename))
+	return exit, hasExit, err == nil && stateIdentity(state, tr.GetTerraformResourceType()) != ""
+}
+
+func virtualKeyApplyAmbiguous(createCtx context.Context, mg xpresource.Managed, applyErr error) bool {
+	exit, hasExit, hasState := readWorkspaceExitAndState(mg)
+	if createCtx.Err() != nil || errors.Is(applyErr, context.DeadlineExceeded) || hasState {
 		return true
 	}
-	return false
+	if !hasExit || !exit.Started {
+		return false
+	}
+	return exitApplyAmbiguous(exit, applyErr)
+}
+
+func exitApplyAmbiguous(exit clients.TerraformExit, applyErr error) bool {
+	if exit.ContextErr != nil || exit.Signaled || exit.ExitCode == 0 {
+		return true
+	}
+	return !isDefinite4xxRejection(applyErr)
 }
 
 // persistMintedExternalName writes crossplane.io/external-name and
@@ -497,10 +518,7 @@ func (e *externalClient) persistMintedExternalName(ctx context.Context, preCreat
 		meta.AnnotationKeyExternalName:            externalName,
 		meta.AnnotationKeyExternalCreateSucceeded: time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := e.patchAnnotationsFromBaseWithRetry(persistCtx, preCreate, mg, annotations); err != nil {
-		return fmt.Errorf("persist VirtualKey external-name: %w", err)
-	}
-	return nil
+	return e.patchAnnotationsFromBaseWithRetry(persistCtx, preCreate, mg, annotations)
 }
 
 var errCreateOutcomeUnknown = errors.New("VirtualKey create timed out or ended ambiguously and may have minted a key on the gateway; " +
@@ -551,36 +569,83 @@ func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *
 	return e.kube.Patch(ctx, desired, patch)
 }
 
-func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, persistErr error) error {
+func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, stage string, persistErr error, published *corev1.Secret) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	tr, ok := mg.(resource.Terraformed)
 	if !ok {
-		return revocationFailed(persistErr, errors.New("expected terraformed resource"))
+		return revocationFailed(stage, persistErr, errors.New("expected terraformed resource"))
 	}
 	restore, err := allowUnpublishedKeyDestroy(tr)
 	if err != nil {
-		return revocationFailed(persistErr, err)
+		return revocationFailed(stage, persistErr, err)
 	}
 	_, err = e.ExternalClient.Delete(cleanupCtx, mg)
+	clearWorkspaceExit(mg)
 	// Report the destroy guard separately: failing to restore it does not
 	// mean the key survived.
 	restoreErr := restore()
 	if err != nil {
-		return revocationFailed(persistErr, errors.Join(err, restoreErr))
+		return revocationFailed(stage, persistErr, errors.Join(err, restoreErr))
 	}
-	if restoreErr != nil {
-		return fmt.Errorf("persist VirtualKey connection Secret: %w; newly minted key revoked; restore workspace destroy guard: %w", persistErr, restoreErr)
+	var clearErr error
+	if published != nil {
+		clearErr = e.clearPublishedConnectionSecret(ctx, mg, published)
 	}
-	return fmt.Errorf("persist VirtualKey connection Secret: %w; newly minted key revoked", persistErr)
+	return formatRevokedError(stage, persistErr, clearErr, restoreErr)
 }
 
-func revocationFailed(persistErr, err error) error {
-	return fmt.Errorf("persist VirtualKey connection Secret: %w; revocation failed (manual cleanup may be required): %w", persistErr, err)
+func formatRevokedError(stage string, persistErr, clearErr, restoreErr error) error {
+	switch {
+	case clearErr != nil && restoreErr != nil:
+		return fmt.Errorf("%s: %w; newly minted key revoked; clear VirtualKey connection Secret: %w; restore workspace destroy guard: %w", stage, persistErr, clearErr, restoreErr)
+	case clearErr != nil:
+		return fmt.Errorf("%s: %w; newly minted key revoked; clear VirtualKey connection Secret: %w", stage, persistErr, clearErr)
+	case restoreErr != nil:
+		return fmt.Errorf("%s: %w; newly minted key revoked; restore workspace destroy guard: %w", stage, persistErr, restoreErr)
+	default:
+		return fmt.Errorf("%s: %w; newly minted key revoked", stage, persistErr)
+	}
+}
+
+func revocationFailed(stage string, persistErr, err error) error {
+	return fmt.Errorf("%s: %w; revocation failed (manual cleanup may be required): %w", stage, persistErr, err)
+}
+
+func (e *externalClient) clearPublishedConnectionSecret(ctx context.Context, mg xpresource.Managed, published *corev1.Secret) error {
+	if e.kube == nil {
+		return nil
+	}
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	defer cancel()
+	return e.patchEmptySecretOnce(clearCtx, mg, published, true)
+}
+
+func (e *externalClient) patchEmptySecretOnce(ctx context.Context, mg xpresource.Managed, target *corev1.Secret, retryOnConflict bool) error {
+	current := &corev1.Secret{}
+	if err := e.kube.Get(ctx, client.ObjectKeyFromObject(target), current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(current, mg) || current.UID != target.UID {
+		return errors.New("connection Secret ownership changed before clearing revoked token")
+	}
+	if len(current.Data) == 0 && len(current.StringData) == 0 {
+		return nil
+	}
+	desired := current.DeepCopy()
+	desired.Data = nil
+	desired.StringData = nil
+	patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
+	err := e.kube.Patch(ctx, desired, patch)
+	if retryOnConflict && apierrors.IsConflict(err) {
+		return e.patchEmptySecretOnce(ctx, mg, target, false)
+	}
+	return err
 }
 
 func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (managed.ExternalUpdate, error) {
 	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
+	defer clearWorkspaceExit(mg)
 	if meta.WasDeleted(mg) {
 		return managed.ExternalUpdate{}, errors.New("cannot update a deleting resource")
 	}
@@ -755,6 +820,7 @@ func (e *externalClient) deleteAnnotationsWithRetry(ctx context.Context, mg xpre
 
 func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
 	defer useEffectiveManagementPolicies(mg, e.managementPoliciesEnabled)()
+	defer clearWorkspaceExit(mg)
 	policies := mg.GetManagementPolicies()
 	if (!e.managementPoliciesEnabled && isLegacyOrphan(mg)) ||
 		(isReadOrDeleteOnly(mg) && !slices.Contains(policies, xpv1.ManagementActionDelete)) {

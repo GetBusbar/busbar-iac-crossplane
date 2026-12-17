@@ -27,9 +27,9 @@ func Setup(mgr ctrl.Manager, o controller.Options) error {
 		WithOptions(o.ForControllerRuntime()).
 		For(&v1beta1.ProviderConfig{}).
 		Watches(&v1beta1.ProviderConfigUsage{}, &resource.EnqueueRequestForProviderConfig{}).
-		Complete(providerconfig.NewReconciler(busbarcontroller.UsageManager(mgr, false), of,
+		Complete(busbarcontroller.ScopeUsage(providerconfig.NewReconciler(busbarcontroller.UsageManager(mgr, false), of,
 			providerconfig.WithLogger(o.Logger.WithValues("controller", name)),
-			providerconfig.WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name))))) //nolint:staticcheck // suppress until crossplane-runtime offers the new recorder api
+			providerconfig.WithRecorder(event.NewAPIRecorder(mgr.GetEventRecorderFor(name)))))) //nolint:staticcheck // suppress until crossplane-runtime offers the new recorder api
 }
 
 // SetupGated adds a controller that reconciles ProviderConfigs by accounting for

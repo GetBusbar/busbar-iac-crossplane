@@ -33,8 +33,8 @@ func TestProviderConfigUsageListsUseCurrentNamespace(t *testing.T) {
 		Labels: map[string]string{xpv1.LabelKeyProviderName: configName},
 	}}
 	usage.SetProviderConfigReference(xpv1.ProviderConfigReference{Name: configName, Kind: v1beta1.ProviderConfigKind})
-	live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(usage).Build()
-	cache := fake.NewClientBuilder().WithScheme(scheme).Build()
+	live := fake.NewClientBuilder().WithScheme(scheme).Build()
+	cache := fake.NewClientBuilder().WithScheme(scheme).WithObjects(usage).Build()
 	for _, tc := range []struct {
 		namespace string
 		scoped    bool
@@ -150,11 +150,9 @@ func testUsageAccounting(t *testing.T, scheme *runtime.Scheme, kinds xpresource.
 		objects = append(objects, newUsage("other-namespace", "different", name, kind, hashLabels))
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pc).WithObjects(objects...).Build()
+	cache := &filteredUsageClient{Client: kube, t: t}
 	reader := &filteredUsageReader{Reader: kube, t: t}
-	var r reconcile.Reconciler = providerconfig.NewReconciler(UsageManager(testUsageManager{kube: kube, reader: reader}, scoped), kinds)
-	if scoped {
-		r = ScopeUsage(r)
-	}
+	r := ScopeUsage(providerconfig.NewReconciler(UsageManager(testUsageManager{kube: cache, reader: reader}, scoped), kinds))
 	key := client.ObjectKeyFromObject(pc)
 	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
@@ -162,12 +160,87 @@ func testUsageAccounting(t *testing.T, scheme *runtime.Scheme, kinds xpresource.
 	if err := kube.Get(t.Context(), key, pc); err != nil || pc.GetUsers() != 3 {
 		t.Fatalf("ProviderConfig users = %d, want 3 (%v)", pc.GetUsers(), err)
 	}
-	if reader.calls != 2 {
-		t.Fatalf("usage accounting sent %d List calls, want 2", reader.calls)
+	if cache.calls != 2 || reader.calls != 0 {
+		t.Fatalf("non-deleting usage accounting sent cache=%d live=%d List calls, want cache=2 live=0", cache.calls, reader.calls)
 	}
 	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(stale), stale); !apierrors.IsNotFound(err) {
 		t.Fatalf("orphan usage remains: %v", err)
 	}
+
+	if err := kube.Delete(t.Context(), pc); err != nil {
+		t.Fatal(err)
+	}
+	cache.calls, reader.calls = 0, 0
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if cache.calls != 0 || reader.calls != 2 {
+		t.Fatalf("deleting usage accounting sent cache=%d live=%d List calls, want cache=0 live=2", cache.calls, reader.calls)
+	}
+}
+
+func TestDeletingProviderConfigUsesLiveReaderOverStaleCache(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1beta1.SchemeBuilder.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.Now()
+	const configName = "tenant-config"
+	pc := &v1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{
+		Namespace: testTeamANamespace, Name: configName, UID: "pc-uid",
+		Finalizers: []string{"in-use.crossplane.io"}, DeletionTimestamp: &now,
+	}}
+	owner := *metav1.NewControllerRef(&metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+		Name: testAppName, UID: "owner",
+	}}, v1beta1.SchemeGroupVersion.WithKind("VirtualKey"))
+	usage := &v1beta1.ProviderConfigUsage{ObjectMeta: metav1.ObjectMeta{
+		Namespace: testTeamANamespace, Name: "u1", UID: "u1",
+		Labels:          map[string]string{clients.ProviderConfigHashLabel: clients.ProviderConfigHash(v1beta1.ProviderConfigKind, configName)},
+		OwnerReferences: []metav1.OwnerReference{owner},
+	}}
+	usage.SetProviderConfigReference(xpv1.ProviderConfigReference{Name: configName, Kind: v1beta1.ProviderConfigKind})
+
+	kinds := xpresource.ProviderConfigKinds{
+		Config:    v1beta1.ProviderConfigGroupVersionKind,
+		Usage:     v1beta1.ProviderConfigUsageGroupVersionKind,
+		UsageList: v1beta1.ProviderConfigUsageListGroupVersionKind,
+	}
+	// Stale cache has no usages, while live API server still has one usage.
+	cache := &filteredUsageClient{Client: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pc).WithObjects(pc).Build(), t: t}
+	live := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pc).WithObjects(pc, usage).Build()
+	reader := &filteredUsageReader{Reader: live, t: t}
+	r := ScopeUsage(providerconfig.NewReconciler(UsageManager(testUsageManager{kube: cache, reader: reader}, true), kinds))
+	key := client.ObjectKeyFromObject(pc)
+
+	if _, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if cache.calls != 0 || reader.calls != 2 {
+		t.Fatalf("deleting reconcile used cache=%d live=%d List calls, want cache=0 live=2", cache.calls, reader.calls)
+	}
+	got := &v1beta1.ProviderConfig{}
+	if err := cache.Get(t.Context(), key, got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.GetFinalizers()) == 0 || got.GetUsers() != 1 {
+		t.Fatalf("deleting ProviderConfig with live usage = (finalizers=%v, users=%d); want finalizer kept and users=1", got.GetFinalizers(), got.GetUsers())
+	}
+}
+
+type filteredUsageClient struct {
+	client.Client
+	t     *testing.T
+	calls int
+}
+
+func (c *filteredUsageClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.t.Helper()
+	c.calls++
+	selector := (&client.ListOptions{}).ApplyOptions(opts).LabelSelector
+	if selector == nil || selector.Empty() {
+		c.t.Fatal("usage accounting made an unfiltered cache List")
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 type filteredUsageReader struct {
