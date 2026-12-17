@@ -41,7 +41,7 @@ This path works whether the upstream provider uses SDKv2 or the plugin framework
 Install the provider package with the Crossplane v2 CLI:
 
 ```bash
-crossplane xpkg install provider ghcr.io/getbusbar/provider-busbar:v0.1.0
+crossplane xpkg install provider ghcr.io/getbusbar/provider-busbar:v0.2.0
 ```
 
 Or apply the bundled install manifest:

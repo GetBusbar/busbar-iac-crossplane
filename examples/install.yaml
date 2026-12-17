@@ -3,4 +3,4 @@ kind: Provider
 metadata:
   name: provider-busbar
 spec:
-  package: ghcr.io/getbusbar/provider-busbar:v0.1.0
+  package: ghcr.io/getbusbar/provider-busbar:v0.2.0
