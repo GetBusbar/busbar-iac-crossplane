@@ -231,10 +231,12 @@ func tenantEnvironment(env []string, proxy string) []string {
 	filtered := make([]string, 0, len(env)+6)
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
-		switch strings.ToUpper(key) {
-		case "BUSBAR_ENDPOINT", "BUSBAR_ADMIN_TOKEN", "BUSBAR_CLIENT_CERT_PEM", "BUSBAR_CLIENT_KEY_PEM",
-			"BUSBAR_CA_CERT_PEM", "BUSBAR_INSECURE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
-			"TF_REATTACH_PROVIDERS":
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "BUSBAR_") {
+			continue
+		}
+		switch upper {
+		case "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "TF_REATTACH_PROVIDERS":
 			continue
 		}
 		filtered = append(filtered, entry)
