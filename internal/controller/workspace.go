@@ -201,8 +201,13 @@ func validateExternalName(tr resource.Terraformed, externalName string) error {
 		}
 	case hookKind:
 		ns := tr.GetNamespace()
-		if ns != "" && !strings.HasPrefix(externalName, ns+"-") && tr.GetAnnotations()[hookAdoptAnnotation] != "true" {
-			return errors.New("namespaced Hook external-name must start with '<namespace>-' or set busbar.crossplane.io/adopt-existing-hook=true")
+		ann := tr.GetAnnotations()
+		if ns != "" && !strings.HasPrefix(externalName, ns+".") && ann[hookAdoptAnnotation] != "true" {
+			if ann[meta.AnnotationKeyExternalCreateSucceeded] != "" &&
+				(externalName == tr.GetName() || externalName == ns+"-"+tr.GetName()) {
+				return nil
+			}
+			return errors.New("namespaced Hook external-name must start with '<namespace>.' or set busbar.crossplane.io/adopt-existing-hook=true")
 		}
 	}
 	return nil
@@ -231,7 +236,7 @@ func joinStateCleanupError(err error, path string) error {
 
 func canReuseState(state *tfjson.StateV4, tr resource.Terraformed, externalName string) bool {
 	id := stateIdentity(state, tr.GetTerraformResourceType())
-	return id != "" && (id == externalName || (externalName == "" && !meta.WasDeleted(tr)))
+	return id != "" && (id == externalName || (externalName == "" && (!meta.WasDeleted(tr) || hasCreateMarker(tr))))
 }
 
 func repairReconstructedState(path string, producer *terraform.FileProducer) error {
