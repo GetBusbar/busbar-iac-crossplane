@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -72,12 +73,20 @@ func (c usageClient) listUsages(ctx context.Context, list client.ObjectList, opt
 
 	seen := make(map[types.UID]bool)
 	var matches []runtime.Object
-	for _, filter := range []labels.Set{
-		{clients.ProviderConfigHashLabel: clients.ProviderConfigHash(kind, name)},
-		{xpv1.LabelKeyProviderName: clients.LegacyProviderNameLabel(name)},
+	noHashReq, err := labels.NewRequirement(clients.ProviderConfigHashLabel, selection.DoesNotExist, nil)
+	if err != nil {
+		return err
+	}
+	// Query unmigrated legacy usages (without the hash label) before the hash
+	// query so migrated usages carrying both labels are not fetched twice and a
+	// concurrent backfill during the two LISTs cannot slip between them.
+	legacyReq, _ := labels.Set{xpv1.LabelKeyProviderName: clients.LegacyProviderNameLabel(name)}.AsSelector().Requirements()
+	hashReq, _ := labels.Set{clients.ProviderConfigHashLabel: clients.ProviderConfigHash(kind, name)}.AsSelector().Requirements()
+	for _, query := range []labels.Selector{
+		selector.Add(legacyReq...).Add(*noHashReq),
+		selector.Add(hashReq...),
 	} {
-		required, _ := filter.AsSelector().Requirements()
-		opts.LabelSelector = selector.Add(required...)
+		opts.LabelSelector = query
 		if err := c.reader.List(ctx, list, opts); err != nil {
 			return err
 		}

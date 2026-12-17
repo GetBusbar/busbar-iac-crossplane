@@ -59,7 +59,7 @@ func (c *labelSafeUsageClient) Get(ctx context.Context, key client.ObjectKey, ob
 func (c *labelSafeUsageClient) needsConfigUID(obj client.Object) bool {
 	kind, name := usageConfigRef(obj)
 	return kind == c.configKind && name == c.configName &&
-		obj.GetAnnotations()[providerConfigUIDAnnotation] == "" && c.configUID != ""
+		obj.GetAnnotations()[providerConfigUIDAnnotation] != string(c.configUID) && c.configUID != ""
 }
 
 func (c *labelSafeUsageClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
