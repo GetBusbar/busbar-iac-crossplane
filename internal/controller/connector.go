@@ -20,6 +20,7 @@ import (
 	"github.com/crossplane/upjet/v2/pkg/config"
 	upjet "github.com/crossplane/upjet/v2/pkg/controller"
 	"github.com/crossplane/upjet/v2/pkg/resource"
+	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -527,14 +528,20 @@ func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (man
 		return managed.ExternalDelete{}, err
 	}
 	if meta.GetExternalName(mg) == "" {
-		if !hasCreateMarker(mg) || stateIdentity(state, tr.GetTerraformResourceType()) == "" {
-			return managed.ExternalDelete{}, nil
-		}
-		return e.ExternalClient.Delete(ctx, mg)
+		return e.deleteInterruptedCreate(ctx, mg, tr, state)
 	}
 	if !stateMatchesIdentity(state, tr) {
 		return managed.ExternalDelete{}, errors.New("terraform state does not match the external name for deletion")
 	}
+	return e.ExternalClient.Delete(ctx, mg)
+}
+
+func (e *externalClient) deleteInterruptedCreate(ctx context.Context, mg xpresource.Managed, tr resource.Terraformed, state *tfjson.StateV4) (managed.ExternalDelete, error) {
+	id := stateIdentity(state, tr.GetTerraformResourceType())
+	if !hasCreateMarker(mg) || id == "" {
+		return managed.ExternalDelete{}, nil
+	}
+	meta.SetExternalName(mg, id)
 	return e.ExternalClient.Delete(ctx, mg)
 }
 

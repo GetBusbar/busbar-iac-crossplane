@@ -112,7 +112,13 @@ func TestConfigWorkspaceStartsWithoutSyntheticResource(t *testing.T) {
 	}
 }
 
-const recordedID = "recorded-id"
+const (
+	recordedID         = "recorded-id"
+	testAppName        = "app"
+	testAuditHook      = "audit"
+	testTeamNamespace  = "team"
+	testTeamANamespace = "team-a"
+)
 
 func fixtureState(attrs string) *tfjson.StateV4 {
 	state := tfjson.NewStateV4()
@@ -133,7 +139,7 @@ func TestWorkspaceStateUsesExternalIdentity(t *testing.T) {
 		{"mismatched observation", recordedID, `{"id":"foreign"}`, recordedID, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "app", UID: uuid.NewUUID()}}
+			obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testAppName, UID: uuid.NewUUID()}}
 			meta.SetExternalName(obj, tc.externalName)
 			if tc.deleting {
 				now := metav1.Now()
@@ -256,7 +262,7 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 	if _, err := external.Create(ctx, localKey); err == nil {
 		t.Fatal("namespaced VirtualKey allowed to mint without a destination")
 	}
-	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: "connection", Namespace: "team"})
+	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: "connection", Namespace: testTeamNamespace})
 	localKey.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
 	if err := requireConnectionSecret(clusterKey); err != nil {
 		t.Fatal(err)
@@ -690,7 +696,7 @@ func TestDeletedNeverCreatedResourceSkipsProviderConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{
-				Name: "key", Namespace: "team-a", UID: uuid.NewUUID(),
+				Name: "key", Namespace: testTeamANamespace, UID: uuid.NewUUID(),
 			}}
 			if tc.deleted {
 				now := metav1.Now()
@@ -1291,7 +1297,7 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		t.Fatal(err)
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
-	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: "ns1", UID: uuid.NewUUID()}}
+	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: "ns1", UID: uuid.NewUUID()}}
 	if err := kube.Create(t.Context(), hook); err != nil {
 		t.Fatal(err)
 	}
@@ -1308,11 +1314,11 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		ns, externalName string
 	}{
 		{"ns2", "ns1.audit"},
-		{"team", "team-a.audit"},
-		{"team", "team-a-audit"},
+		{testTeamNamespace, "team-a.audit"},
+		{testTeamNamespace, "team-a-audit"},
 	} {
 		dir := t.TempDir()
-		foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: attempt.ns, UID: uuid.NewUUID()}}
+		foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: attempt.ns, UID: uuid.NewUUID()}}
 		meta.SetExternalName(foreign, attempt.externalName)
 		cfg := config.GetProvider().Resources[hookKind]
 		setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
@@ -1325,11 +1331,22 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		}
 	}
 
-	// Pre-upgrade hooks that already succeeded create keep working across upgrades.
-	for _, legacyName := range []string{"audit", "ns1-audit"} {
-		legacy := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: "ns1", UID: uuid.NewUUID()}}
-		meta.SetExternalName(legacy, legacyName)
-		meta.AddAnnotations(legacy, map[string]string{meta.AnnotationKeyExternalCreateSucceeded: "2026-01-01T00:00:00Z"})
+	// Pre-upgrade hooks that already succeeded create or were implicitly observed Ready keep working across upgrades.
+	for _, tc := range []struct {
+		legacyName string
+		readyOnly  bool
+	}{
+		{testAuditHook, false},
+		{"ns1-audit", false},
+		{testAuditHook, true},
+	} {
+		legacy := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: "ns1", UID: uuid.NewUUID()}}
+		meta.SetExternalName(legacy, tc.legacyName)
+		if tc.readyOnly {
+			legacy.SetConditions(xpv1.Available())
+		} else {
+			meta.AddAnnotations(legacy, map[string]string{meta.AnnotationKeyExternalCreateSucceeded: "2026-01-01T00:00:00Z"})
+		}
 		cfg := config.GetProvider().Resources[hookKind]
 		setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 		producer, err := terraform.NewFileProducer(t.Context(), nopSecretClient{}, t.TempDir(), legacy, setup, cfg)
@@ -1337,13 +1354,13 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 			t.Fatal(err)
 		}
 		if err := prepareState(t.Context(), producer); err != nil {
-			t.Fatalf("prepareState for upgraded hook (%q) failed: %v", legacyName, err)
+			t.Fatalf("prepareState for upgraded hook (%q, readyOnly=%t) failed: %v", tc.legacyName, tc.readyOnly, err)
 		}
 	}
 
 	// Explicit opt-in annotation allows intentional adoption.
 	dir := t.TempDir()
-	foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: "ns2", UID: uuid.NewUUID()}}
+	foreign := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: "ns2", UID: uuid.NewUUID()}}
 	meta.SetExternalName(foreign, "ns1.audit")
 	cfg := config.GetProvider().Resources[hookKind]
 	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
@@ -1360,7 +1377,7 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 func TestDeletedNeverCreatedHookSkipsProviderConfig(t *testing.T) {
 	now := metav1.Now()
 	hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{
-		Name: "audit", Namespace: "team-a", UID: uuid.NewUUID(), DeletionTimestamp: &now,
+		Name: testAuditHook, Namespace: testTeamANamespace, UID: uuid.NewUUID(), DeletionTimestamp: &now,
 	}}
 	// NameAsExternalName/NamespacedHookExternalName populates external-name before first Connect.
 	meta.SetExternalName(hook, "team-a.audit")
@@ -1382,7 +1399,7 @@ func TestDeletedNeverCreatedHookSkipsProviderConfig(t *testing.T) {
 	// An existing Hook found by Observe (with Ready or AtProvider state) must resolve ProviderConfig for deletion even without create annotations.
 	observedName := "team-a.audit"
 	observed := &namespaced.Hook{
-		ObjectMeta: metav1.ObjectMeta{Name: "audit", Namespace: "team-a", UID: uuid.NewUUID(), DeletionTimestamp: &now},
+		ObjectMeta: metav1.ObjectMeta{Name: testAuditHook, Namespace: testTeamANamespace, UID: uuid.NewUUID(), DeletionTimestamp: &now},
 		Status:     namespaced.HookStatus{AtProvider: namespaced.HookObservation{ID: &observedName}},
 	}
 	meta.SetExternalName(observed, observedName)
@@ -1440,7 +1457,7 @@ func TestVirtualKeyCreateApplyDetachesFromCallerCancellation(t *testing.T) {
 func TestDeletingInterruptedCreatePreservesAndDeletesMintedKey(t *testing.T) {
 	now := metav1.Now()
 	obj := &cluster.VirtualKey{ObjectMeta: metav1.ObjectMeta{
-		Name: "app", UID: uuid.NewUUID(), DeletionTimestamp: &now,
+		Name: testAppName, UID: uuid.NewUUID(), DeletionTimestamp: &now,
 		Annotations: map[string]string{meta.AnnotationKeyExternalCreatePending: "2026-01-01T00:00:00Z"},
 	}}
 	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})

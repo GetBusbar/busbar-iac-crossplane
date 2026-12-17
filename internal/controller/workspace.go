@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/feature"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
@@ -23,6 +24,7 @@ import (
 	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	corev1 "k8s.io/api/core/v1"
 	kexec "k8s.io/utils/exec"
 
 	clusterv1alpha1 "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
@@ -200,17 +202,31 @@ func validateExternalName(tr resource.Terraformed, externalName string) error {
 			return errors.New("config adoption requires external-name: config")
 		}
 	case hookKind:
-		ns := tr.GetNamespace()
-		ann := tr.GetAnnotations()
-		if ns != "" && !strings.HasPrefix(externalName, ns+".") && ann[hookAdoptAnnotation] != "true" {
-			if ann[meta.AnnotationKeyExternalCreateSucceeded] != "" &&
-				(externalName == tr.GetName() || externalName == ns+"-"+tr.GetName()) {
-				return nil
-			}
-			return errors.New("namespaced Hook external-name must start with '<namespace>.' or set busbar.crossplane.io/adopt-existing-hook=true")
-		}
+		return validateNamespacedHookExternalName(tr, externalName)
 	}
 	return nil
+}
+
+func validateNamespacedHookExternalName(tr resource.Terraformed, externalName string) error {
+	ns := tr.GetNamespace()
+	if ns == "" {
+		return nil
+	}
+	ann := tr.GetAnnotations()
+	if ann[hookAdoptAnnotation] == "true" || strings.HasPrefix(externalName, ns+".") {
+		return nil
+	}
+	if isLegacyManagedHookName(tr, externalName, ns, ann) {
+		return nil
+	}
+	return errors.New("namespaced Hook external-name must start with '<namespace>.' or set busbar.crossplane.io/adopt-existing-hook=true")
+}
+
+func isLegacyManagedHookName(tr resource.Terraformed, externalName, ns string, ann map[string]string) bool {
+	if ann[meta.AnnotationKeyExternalCreateSucceeded] != "" {
+		return externalName == tr.GetName() || externalName == ns+"-"+tr.GetName()
+	}
+	return tr.GetCondition(xpv1.TypeReady).Status == corev1.ConditionTrue && externalName == tr.GetName()
 }
 
 func seedWorkspaceState(ctx context.Context, path, externalName string, producer *terraform.FileProducer) error {
