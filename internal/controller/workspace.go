@@ -278,7 +278,7 @@ func extractResourceSensitiveValues(producer *terraform.FileProducer) []string {
 	if !ok || val == "" {
 		return nil
 	}
-	return []string{unescapeTerraformLiteral.Replace(val)}
+	return []string{val}
 }
 
 func activeForProviderSecretRef(tr resource.Terraformed) *xpv1.SecretKeySelector {

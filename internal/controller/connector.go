@@ -49,16 +49,17 @@ const (
 	terraformApply             = "apply"
 	terraformNoLock            = "-lock=false"
 	virtualKeyCreateTimeout    = 25 * time.Second
-	publishTimeout             = 15 * time.Second
-	externalNamePersistTimeout = 10 * time.Second
-	revokeTimeout              = 30 * time.Second
+	publishTimeout             = 12 * time.Second
+	externalNamePersistTimeout = 8 * time.Second
+	revokeTimeout              = 25 * time.Second
+	clearPublishedTimeout      = 10 * time.Second
 
 	// UnpublishedKeyRollbackBudget covers publication, detached external-name
-	// persistence, and revocation in sequence.
-	UnpublishedKeyRollbackBudget = publishTimeout + externalNamePersistTimeout + revokeTimeout
+	// persistence, revocation, and connection-Secret clearing in sequence.
+	UnpublishedKeyRollbackBudget = publishTimeout + externalNamePersistTimeout + revokeTimeout + clearPublishedTimeout
 
 	// VirtualKeyCreateBudget covers detached VirtualKey apply plus publication,
-	// external-name persistence, and revocation.
+	// external-name persistence, revocation, and connection-Secret clearing.
 	VirtualKeyCreateBudget = virtualKeyCreateTimeout + UnpublishedKeyRollbackBudget
 )
 
@@ -175,14 +176,14 @@ type externalClient struct {
 }
 
 // cleanupOrphanWorkspace removes a UID workspace when Connect or Observe fails
-// on a resource that does not yet carry a finalizer and has no create marker or
-// external identity, preventing plaintext credentials from leaking on disk if
-// the resource is deleted before its first successful Observe.
+// (or an observe-only resource is absent) on a resource that does not yet carry
+// a finalizer and has no create marker, preventing plaintext credentials from
+// leaking on disk if the resource is deleted before its first successful Observe.
 func cleanupOrphanWorkspace(store *WorkspaceStore, mg xpresource.Managed) {
 	if store == nil || mg == nil || mg.GetUID() == "" {
 		return
 	}
-	if len(mg.GetFinalizers()) != 0 || hasCreateMarker(mg) || meta.GetExternalName(mg) != "" {
+	if len(mg.GetFinalizers()) != 0 || hasCreateMarker(mg) {
 		return
 	}
 	_ = store.Remove(mg)
@@ -234,13 +235,14 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 		return e.observeManaged(ctx, mg)
 	}
 	obs, err := e.observeImport(ctx, tr)
-	if err != nil {
+	if err != nil || !obs.ResourceExists {
 		cleanupOrphanWorkspace(e.store, mg)
 	}
 	return obs, err
 }
 
 func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
+	wasAvailable := mg.GetCondition(xpv1.TypeReady).Status == corev1.ConditionTrue
 	obs, err := e.ExternalClient.Observe(ctx, mg)
 	if err != nil {
 		cleanupOrphanWorkspace(e.store, mg)
@@ -251,7 +253,10 @@ func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Manag
 			return obs, fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
 		}
 	}
-	if obs.ResourceExists && obs.ResourceUpToDate {
+	// Only record the applied-sensitive digest after an Observe that actually ran
+	// a plan (Upjet skips planning when initially marking a resource Available or
+	// late-initializing); Create and Update record the digest directly.
+	if obs.ResourceExists && obs.ResourceUpToDate && wasAvailable && !obs.ResourceLateInitialized {
 		if err := e.recordAppliedSensitiveDigest(ctx, mg); err != nil {
 			return obs, err
 		}
@@ -454,7 +459,7 @@ func (e *externalClient) createVirtualKey(ctx context.Context, mg xpresource.Man
 		return creation, err
 	}
 	if err := e.publishMintedCredentials(ctx, mg, reserved, creation.ConnectionDetails); err != nil {
-		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, nil)
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, reserved)
 	}
 	if err := e.persistMintedExternalName(ctx, preCreate, mg); err != nil {
 		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey external-name", err, reserved)
@@ -616,7 +621,7 @@ func (e *externalClient) clearPublishedConnectionSecret(ctx context.Context, mg 
 	if e.kube == nil {
 		return nil
 	}
-	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clearPublishedTimeout)
 	defer cancel()
 	return e.patchEmptySecretOnce(clearCtx, mg, published, true)
 }
@@ -761,7 +766,7 @@ func (e *externalClient) patchAnnotationsWithRetry(ctx context.Context, mg xpres
 }
 
 func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, base, mg xpresource.Managed, annotations map[string]string) error {
-	patchFrom := func(from xpresource.Managed) error {
+	patchFrom := func(from xpresource.Managed, advanceVersion bool) error {
 		if e.kube != nil {
 			updated := from.DeepCopyObject().(xpresource.Managed)
 			meta.AddAnnotations(updated, annotations)
@@ -769,12 +774,14 @@ func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, 
 			if err := e.kube.Patch(ctx, updated, patch); err != nil {
 				return err
 			}
-			mg.SetResourceVersion(updated.GetResourceVersion())
+			if advanceVersion {
+				mg.SetResourceVersion(updated.GetResourceVersion())
+			}
 		}
 		meta.AddAnnotations(mg, annotations)
 		return nil
 	}
-	err := patchFrom(base)
+	err := patchFrom(base, true)
 	if !apierrors.IsConflict(err) || e.kube == nil {
 		return err
 	}
@@ -785,7 +792,10 @@ func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, 
 	if getErr := e.kube.Get(ctx, client.ObjectKeyFromObject(mg), fresh); getErr != nil {
 		return getErr
 	}
-	return patchFrom(fresh)
+	// Do not advance mg's resourceVersion after patching a fresher copy: keeping
+	// the stale version ensures the runtime's next full-object Update conflicts,
+	// re-reads, and merges instead of silently overwriting concurrent spec edits.
+	return patchFrom(fresh, false)
 }
 
 func (e *externalClient) deleteAnnotationsWithRetry(ctx context.Context, mg xpresource.Managed, keys ...string) error {
@@ -793,18 +803,20 @@ func (e *externalClient) deleteAnnotationsWithRetry(ctx context.Context, mg xpre
 		meta.RemoveAnnotations(mg, keys...)
 		return nil
 	}
-	patchOnce := func(base xpresource.Managed) error {
+	patchOnce := func(base xpresource.Managed, advanceVersion bool) error {
 		updated := base.DeepCopyObject().(xpresource.Managed)
 		meta.RemoveAnnotations(updated, keys...)
 		patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
 		if err := e.kube.Patch(ctx, updated, patch); err != nil {
 			return err
 		}
-		mg.SetResourceVersion(updated.GetResourceVersion())
+		if advanceVersion {
+			mg.SetResourceVersion(updated.GetResourceVersion())
+		}
 		meta.RemoveAnnotations(mg, keys...)
 		return nil
 	}
-	err := patchOnce(mg)
+	err := patchOnce(mg, true)
 	if !apierrors.IsConflict(err) {
 		return err
 	}
@@ -815,7 +827,7 @@ func (e *externalClient) deleteAnnotationsWithRetry(ctx context.Context, mg xpre
 	if getErr := e.kube.Get(ctx, client.ObjectKeyFromObject(mg), fresh); getErr != nil {
 		return getErr
 	}
-	return patchOnce(fresh)
+	return patchOnce(fresh, false)
 }
 
 func (e *externalClient) Delete(ctx context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
@@ -849,7 +861,16 @@ func (e *externalClient) deleteInterruptedCreate(ctx context.Context, mg xpresou
 		return managed.ExternalDelete{}, nil
 	}
 	meta.SetExternalName(mg, id)
-	return e.ExternalClient.Delete(ctx, mg)
+	del, err := e.ExternalClient.Delete(ctx, mg)
+	if err != nil {
+		return del, err
+	}
+	if mg.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
+		if clearErr := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); clearErr != nil {
+			return del, fmt.Errorf("clear %s annotation after interrupted-create destroy: %w", createOutcomeUnknownAnnotation, clearErr)
+		}
+	}
+	return del, nil
 }
 
 const connectionWriteCheck = "busbar.crossplane.io/connection-write-check"

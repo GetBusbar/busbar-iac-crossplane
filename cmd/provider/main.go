@@ -229,7 +229,7 @@ func startProvider(ctx context.Context, mgr manager.Manager, registry prometheus
 
 	proxyCtx, stopProxy := newProxyContext(ctx)
 	defer stopProxy()
-	proxy, err := clients.StartEgressProxy(proxyCtx, os.Getenv(clients.AllowedEndpointHostsEnv))
+	proxy, err := clients.StartEgressProxy(proxyCtx, os.Getenv(clients.AllowedEndpointHostsEnv), log)
 	if err != nil {
 		return errors.Wrap(err, "Cannot start namespaced egress proxy")
 	}

@@ -892,6 +892,177 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 	}
 }
 
+func TestPublishConflictRejectsReplacedFilledOrDetachedSecret(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, namespaced.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, c client.WithWatch, current *corev1.Secret)
+	}{
+		{
+			name: "recreated with new UID",
+			mutate: func(t *testing.T, c client.WithWatch, current *corev1.Secret) {
+				if err := c.Delete(t.Context(), current); err != nil {
+					t.Fatal(err)
+				}
+				replacement := current.DeepCopy()
+				replacement.ResourceVersion = ""
+				replacement.UID = uuid.NewUUID()
+				if err := c.Create(t.Context(), replacement); err != nil {
+					t.Fatal(err)
+				}
+				// Advance ResourceVersion past "1" so optimistic lock conflicts like a real apiserver.
+				meta.AddAnnotations(replacement, map[string]string{"fixture": "recreated"})
+				if err := c.Update(t.Context(), replacement); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "filled with foreign data",
+			mutate: func(t *testing.T, c client.WithWatch, current *corev1.Secret) {
+				current.Data = map[string][]byte{"existing": []byte("foreign-value")}
+				if err := c.Update(t.Context(), current); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "lost controller owner reference",
+			mutate: func(t *testing.T, c client.WithWatch, current *corev1.Secret) {
+				current.OwnerReferences = nil
+				if err := c.Update(t.Context(), current); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &namespaced.VirtualKey{
+				ObjectMeta: metav1.ObjectMeta{Name: "vk-hijack", Namespace: testTeamNamespace, UID: uuid.NewUUID()},
+			}
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "hijack-secret"})
+			preReserved := xpresource.LocalConnectionSecretFor(obj, namespaced.VirtualKey_GroupVersionKind)
+			preReserved.UID = uuid.NewUUID()
+			secretAttempts := 0
+			revoked := false
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj, preReserved).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, target client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) != 0 {
+						return nil
+					}
+					if _, isSecret := target.(*corev1.Secret); !isSecret {
+						return c.Patch(ctx, target, patch, opts...)
+					}
+					secretAttempts++
+					if secretAttempts == 1 {
+						current := &corev1.Secret{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(target), current); err != nil {
+							t.Fatal(err)
+						}
+						tc.mutate(t, c, current)
+					}
+					return c.Patch(ctx, target, patch, opts...)
+				},
+			}).Build()
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			dir := prepareWorkspaceFixture(t, store, obj, nopSecretClient{})
+			external := &externalClient{kube: kube, store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+				CreateFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+					if err := writeJSON(filepath.Join(dir, stateFilename), fixtureState(`{"id":"vk-revoked"}`)); err != nil {
+						t.Fatal(err)
+					}
+					meta.SetExternalName(mg, "vk-revoked")
+					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{testCredential: []byte(testMinted)}}, nil
+				},
+				DeleteFn: func(_ context.Context, _ xpresource.Managed) (managed.ExternalDelete, error) {
+					revoked = true
+					return managed.ExternalDelete{}, nil
+				},
+			}}
+			if _, err := external.Create(t.Context(), obj); err == nil {
+				t.Fatal("expected publication refusal when reserved Secret changed")
+			}
+			if !revoked {
+				t.Fatal("expected minted key to be revoked after publication refusal")
+			}
+			secret := &corev1.Secret{}
+			if err := kube.Get(t.Context(), client.ObjectKey{Namespace: testTeamNamespace, Name: "hijack-secret"}, secret); err != nil {
+				t.Fatal(err)
+			}
+			if string(secret.Data[testCredential]) == testMinted {
+				t.Fatal("minted token was written into changed Secret")
+			}
+		})
+	}
+}
+
+func TestWorkspaceRedactsHookAndConfigMixedTemplateSecrets(t *testing.T) {
+	mixed := `{"a":"$${x}","b":"${y}"}`
+	for _, tc := range []struct {
+		name string
+		obj  resource.Terraformed
+		kind string
+		ref  xpv1.SecretReference
+	}{
+		{
+			name: "Hook",
+			kind: hookKind,
+			ref:  xpv1.SecretReference{Namespace: testTeamNamespace, Name: "hook-settings"},
+			obj: &namespaced.Hook{
+				ObjectMeta: metav1.ObjectMeta{Name: "h-redact", Namespace: testTeamNamespace, UID: uuid.NewUUID()},
+				Spec: namespaced.HookSpec{
+					ForProvider: namespaced.HookParameters{
+						SettingsSecretRef: &xpv1.LocalSecretKeySelector{
+							LocalSecretReference: xpv1.LocalSecretReference{Name: "hook-settings"},
+							Key:                  "settings",
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "Config",
+			kind: configKind,
+			ref:  xpv1.SecretReference{Namespace: testTeamNamespace, Name: "cfg-doc"},
+			obj: &namespaced.Config{
+				ObjectMeta: metav1.ObjectMeta{Name: "c-redact", Namespace: testTeamNamespace, UID: uuid.NewUUID()},
+				Spec: namespaced.ConfigSpec{
+					ForProvider: namespaced.ConfigParameters{
+						DocumentSecretRef: &xpv1.LocalSecretKeySelector{
+							LocalSecretReference: xpv1.LocalSecretReference{Name: "cfg-doc"},
+							Key:                  "document",
+						},
+					},
+				},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(tc.obj) })
+			secrets := workspaceSecretFixture{
+				ref:  tc.ref,
+				data: map[string][]byte{"settings": []byte(mixed), "document": []byte(mixed)},
+			}
+			cfg := config.GetProviderNamespaced().Resources[tc.kind]
+			_, extraSecrets, err := store.prepareWithSecrets(t.Context(), secrets, tc.obj, fixtureSetup(), cfg)
+			if err != nil {
+				t.Fatalf("prepareWithSecrets failed: %v", err)
+			}
+			filtered := terraformOutputFilter(fixtureSetup(), extraSecrets...)("echoed raw: " + mixed)
+			if strings.Contains(filtered, mixed) {
+				t.Fatalf("production filter leaked mixed template secret: %q", filtered)
+			}
+		})
+	}
+}
+
 type workspaceSecretFixture struct {
 	ref  xpv1.SecretReference
 	data map[string][]byte

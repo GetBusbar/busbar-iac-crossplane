@@ -112,8 +112,8 @@ func TestEgressDialRejectsResolvedPrivateAddresses(t *testing.T) {
 	}
 	server := httptest.NewServer(proxy)
 	defer server.Close()
-	if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, "gateway.example.com:443", proxy.auth); got != http.StatusBadGateway {
-		t.Fatalf("CONNECT status = %d, want %d", got, http.StatusBadGateway)
+	if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, "gateway.example.com:443", proxy.auth); got != http.StatusForbidden {
+		t.Fatalf("CONNECT status = %d, want %d", got, http.StatusForbidden)
 	}
 }
 
@@ -203,6 +203,7 @@ func TestTenantTerraformEnvironment(t *testing.T) {
 	env := tenantEnvironment([]string{
 		"BUSBAR_ADMIN_TOKEN=admin", "BUSBAR_ENDPOINT=https://internal", "BUSBAR_CLIENT_CERT_PEM=cert",
 		"BUSBAR_CLIENT_KEY_PEM=key", "BUSBAR_CA_CERT_PEM=ca", "BUSBAR_INSECURE=true",
+		"BUSBAR_ALLOWED_ENDPOINT_HOSTS=gateway.example.com", "BUSBAR_FUTURE_SECRET=future",
 		"NO_PROXY=*", "http_proxy=http://old", "TF_REATTACH_PROVIDERS=old", "TF_CLI_CONFIG_FILE=/mirror",
 	}, "http://proxy")
 	for _, line := range env {

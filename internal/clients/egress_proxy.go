@@ -15,10 +15,18 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 )
 
+var errEgressPolicyDenied = errors.New("egress destination is not a public IP address")
+
 // StartEgressProxy starts the authenticated CONNECT proxy for tenant workspaces.
-func StartEgressProxy(ctx context.Context, allowlist string) (string, error) {
+func StartEgressProxy(ctx context.Context, allowlist string, logger ...logging.Logger) (string, error) {
+	log := logging.NewNopLogger()
+	if len(logger) > 0 && logger[0] != nil {
+		log = logger[0]
+	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", err
@@ -29,6 +37,7 @@ func StartEgressProxy(ctx context.Context, allowlist string) (string, error) {
 		auth:      "Basic " + base64.StdEncoding.EncodeToString([]byte(access.Username()+":"+password(access))),
 		allowlist: allowlist,
 		dial:      dialer.DialContext,
+		log:       log,
 	}
 	server := &http.Server{
 		Handler:           proxy,
@@ -50,6 +59,7 @@ type egressProxy struct {
 	auth      string
 	allowlist string
 	dial      func(context.Context, string, string) (net.Conn, error)
+	log       logging.Logger
 }
 
 func newProxyDialer() *net.Dialer {
@@ -59,7 +69,7 @@ func newProxyDialer() *net.Dialer {
 func validateDialAddress(_, address string, _ syscall.RawConn) error {
 	destination, err := netip.ParseAddrPort(address)
 	if err != nil || isForbiddenIP(destination.Addr()) {
-		return errors.New("egress destination is not a public IP address")
+		return errEgressPolicyDenied
 	}
 	return nil
 }
@@ -81,6 +91,13 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream, err := p.dial(r.Context(), "tcp", target)
 	if err != nil {
+		if p.log != nil {
+			p.log.Info("Tenant egress dial failed", "target", target, "error", err)
+		}
+		if errors.Is(err, errEgressPolicyDenied) {
+			http.Error(w, "egress destination denied", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "egress dial failed", http.StatusBadGateway)
 		return
 	}

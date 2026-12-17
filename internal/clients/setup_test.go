@@ -2,11 +2,15 @@ package clients
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	xpmeta "github.com/crossplane/crossplane-runtime/v2/pkg/meta"
@@ -240,7 +244,7 @@ func TestSetupNamespacedErrors(t *testing.T) {
 		// A Secret source without a reference must fail, not dereference nil.
 		"missing secret reference": {mg: ref(testProviderConfig, testDefault), objects: []client.Object{
 			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.NamespacedProviderCredentials{Source: xpv1.CredentialsSourceSecret}}},
-		}, want: ""},
+		}, want: "cannot extract from secret key when none specified"},
 		"invalid credentials": {mg: ref(testProviderConfig, testDefault), objects: []client.Object{
 			&namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials(testTeamA)},
 			brokenSecret,
@@ -562,6 +566,21 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 		}
 	})
 
+	t.Run("proxy dialer accepts public IPv4 and IPv6 addresses", func(t *testing.T) {
+		for _, target := range []string{
+			"8.8.8.8:443",
+			"[2606:4700:4700::1111]:443",
+			"100.63.255.254:443",
+			"100.128.0.1:443",
+			"192.0.1.1:443",
+			"192.0.3.1:443",
+		} {
+			if err := validateDialAddress("tcp", target, nil); err != nil {
+				t.Fatalf("validateDialAddress(%q) = %v; want nil", target, err)
+			}
+		}
+	})
+
 	t.Run("proxy dialer rejects non-loopback restricted prefixes", func(t *testing.T) {
 		dialer := newProxyDialer()
 		for _, target := range []string{
@@ -717,6 +736,8 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 		"BUSBAR_CLIENT_KEY_PEM=key",
 		"BUSBAR_CA_CERT_PEM=ca",
 		"BUSBAR_INSECURE=true",
+		"BUSBAR_ALLOWED_ENDPOINT_HOSTS=gateway.example.com",
+		"BUSBAR_FUTURE_SECRET=ambient-future-secret",
 		"HTTP_PROXY=http://ambient-proxy",
 		"HTTPS_PROXY=http://ambient-proxy",
 		"NO_PROXY=*",
@@ -805,5 +826,46 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 		if !strings.Contains(string(out), "BUSBAR_ADMIN_TOKEN=ambient-secret\n") {
 			t.Fatalf("cluster RunTerraformInit stripped BUSBAR_ADMIN_TOKEN: %s", out)
 		}
+	})
+
+	t.Run("TerraformExecutor kills process group on deadline and records ContextErr", func(t *testing.T) {
+		cancelBin := t.TempDir()
+		cancelWork := t.TempDir()
+		pidFile := filepath.Join(cancelWork, "child.pid")
+		stubPath := filepath.Join(cancelBin, "terraform")
+		script := fmt.Sprintf("#!/bin/sh\nsleep 30 &\necho $! > %q\nwait\n", pidFile)
+		if err := os.WriteFile(stubPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", cancelBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		defer cancel()
+		cmd := TerraformExecutor("").CommandContext(ctx, "terraform", "apply")
+		cmd.SetDir(cancelWork)
+		if _, err := cmd.CombinedOutput(); err == nil {
+			t.Fatal("expected deadline error from canceled terraform")
+		}
+		info, ok := TakeTerraformExit(cancelWork)
+		if !ok || info.ContextErr == nil {
+			t.Fatalf("TakeTerraformExit = (%+v, %t); want non-nil ContextErr", info, ok)
+		}
+		pidBytes, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("expected stub child pid file: %v", err)
+		}
+		var childPID int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(pidBytes)), "%d", &childPID); err != nil || childPID <= 0 {
+			t.Fatalf("invalid child pid %q: %v", string(pidBytes), err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if err := syscall.Kill(childPID, 0); errors.Is(err, syscall.ESRCH) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("spawned child process %d survived process-group cancellation", childPID)
 	})
 }
