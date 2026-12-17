@@ -82,7 +82,8 @@ func wrapExecErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	if exitErr, ok := err.(*osexec.ExitError); ok {
+	var exitErr *osexec.ExitError
+	if errors.As(err, &exitErr) {
 		return exec.CodeExitError{Err: exitErr, Code: exitErr.ExitCode()}
 	}
 	return err

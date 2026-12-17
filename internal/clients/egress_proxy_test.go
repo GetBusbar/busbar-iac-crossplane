@@ -114,6 +114,7 @@ func TestEgressProxyConnectRelaysTraffic(t *testing.T) {
 			conn.Close()
 			t.Fatal(err)
 		}
+		_ = res.Body.Close()
 		if res.StatusCode != http.StatusOK {
 			conn.Close()
 			t.Fatalf("CONNECT %s status = %d, want 200", target, res.StatusCode)
