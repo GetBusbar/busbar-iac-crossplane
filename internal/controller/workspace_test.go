@@ -583,7 +583,8 @@ func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.
 	obj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "ranker", UID: uuid.NewUUID()}}
 	obj.SetManagementPolicies(xpv1.ManagementPolicies{})
 	obj.SetConditions(xpv1.Available())
-	meta.SetExternalName(obj, "team-"+recordedID)
+	meta.SetExternalName(obj, recordedID)
+	meta.AddAnnotations(obj, map[string]string{hookAdoptAnnotation: "true"})
 	dir := workspaceDir(obj)
 	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
 	t.Cleanup(func() { _ = store.Remove(obj) })
@@ -595,7 +596,7 @@ func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.
 			}
 			return &exectest.FakeCmd{CombinedOutputScript: []exectest.FakeAction{
 				func() ([]byte, []byte, error) {
-					state := fixtureState(`{"name":"team-recorded-id","priority":20,"module":"plugin"}`)
+					state := fixtureState(`{"name":"recorded-id","priority":20,"module":"plugin"}`)
 					return nil, nil, writeJSON(filepath.Join(dir, stateFilename), state)
 				},
 			}}
@@ -988,6 +989,9 @@ func TestWorkspaceMarksSensitiveInputWithoutAppliedDigest(t *testing.T) {
 			externalName := configExternalName
 			if kind == hookKind {
 				externalName = recordedID
+				if ns := tc.obj.GetNamespace(); ns != "" {
+					externalName = ns + "-" + recordedID
+				}
 			}
 			tc.obj.SetName(externalName)
 			tc.obj.SetUID(uuid.NewUUID())
@@ -1079,7 +1083,11 @@ func TestWorkspacePreservesPendingSensitiveRotation(t *testing.T) {
 			if err := store.Remove(obj); err != nil {
 				t.Fatal(err)
 			}
-			meta.SetExternalName(fresh, tc.externalName)
+			ext := tc.externalName
+			if fresh.GetTerraformResourceType() == hookKind && fresh.GetNamespace() != "" {
+				ext = fresh.GetNamespace() + "-" + ext
+			}
+			meta.SetExternalName(fresh, ext)
 			secrets.data[inputKey] = []byte(newValue)
 			dir := prepareWorkspaceFixture(t, store, fresh, secrets)
 			if value, ok := workspaceAttributes(t, dir)[tc.attribute].(string); !ok || value == newValue {
