@@ -44,7 +44,7 @@ Install the provider package with the Crossplane v2 CLI:
 crossplane xpkg install provider ghcr.io/getbusbar/provider-busbar:v0.2.0
 ```
 
-Or apply the bundled install manifest:
+Or apply the bundled install manifest, which also creates a `DeploymentRuntimeConfig` with a 90s termination grace period:
 
 ```bash
 kubectl apply -f examples/install.yaml
@@ -79,7 +79,7 @@ kubectl apply -f examples/cluster/providerconfig/providerconfig.yaml
 - **Cluster-scoped `ProviderConfig` or `ClusterProviderConfig`:**
   - Set `spec.credentials.source: None` to read `BUSBAR_ENDPOINT` and `BUSBAR_ADMIN_TOKEN` from the provider process environment.
   - If a cluster-owned Secret omits `endpoint` or `token`, that value also comes from the environment.
-- **Namespaced `ProviderConfig`:** it must use `source: Secret`, and its credentials must set both `endpoint` and `token`. This means it never reaches the provider process environment or filesystem.
+- **Namespaced `ProviderConfig`:** it must use `source: Secret`, and its credentials must set both `endpoint` and `token`. This means it never reaches the provider process environment or filesystem. The Secret is always read from the ProviderConfig's own namespace: `secretRef.namespace` must equal that namespace, and any other value is rejected.
 
 ### Namespace access
 
@@ -126,7 +126,7 @@ kubectl apply -f examples/cluster/busbar/config.yaml
 
 To adopt an existing Config singleton, set the `crossplane.io/external-name: config` annotation explicitly. A new Config without the annotation applies its document during creation.
 
-New namespaced `Hook` resources initialize `crossplane.io/external-name` to `<namespace>.<name>` so separate namespaces sharing a `ClusterProviderConfig` cannot collide. To adopt a pre-existing gateway Hook whose name does not start with `<namespace>.`, set both `crossplane.io/external-name: <gateway-hook-name>` and `busbar.crossplane.io/adopt-existing-hook: "true"`. Pre-existing managed `Hook` resources that already carry `crossplane.io/external-create-succeeded` with their legacy `metadata.name` or `<namespace>-<name>` external name continue to reconcile across upgrades.
+New namespaced `Hook` resources initialize `crossplane.io/external-name` to `<namespace>.<name>` so separate namespaces sharing a `ClusterProviderConfig` cannot collide. Busbar limits Hook names to 256 characters, so a namespaced Hook whose `<namespace>.<name>` would be longer is rejected until you shorten its name or set an explicit external name. To adopt a pre-existing gateway Hook whose name does not start with `<namespace>.`, set both `crossplane.io/external-name: <gateway-hook-name>` and `busbar.crossplane.io/adopt-existing-hook: "true"`. Pre-existing managed `Hook` resources that already carry `crossplane.io/external-create-succeeded` with their legacy `metadata.name` or `<namespace>-<name>` external name continue to reconcile across upgrades.
 
 ### Interrupted creates
 
@@ -138,6 +138,8 @@ Before you retry an interrupted create:
 2. Revoke any unpublished key on the gateway.
 3. Clear the managed resource's `crossplane.io/external-create-pending` annotation to allow a retry.
 
+If the detached `terraform apply` itself runs out of time, the gateway may have minted a key that Terraform never recorded. The provider then sets `busbar.crossplane.io/create-outcome-unknown` on the VirtualKey and refuses further creates. Check the gateway as in steps 1 and 2, then remove that annotation to allow a retry.
+
 ## Upgrading from 1.5.5
 
 - **ClusterProviderConfig access:** `spec.allowedNamespaces` now defaults to denying all namespaces. Before you upgrade, list on each existing ClusterProviderConfig the namespaces that already use it (see [Namespace access](#namespace-access)).
@@ -147,6 +149,8 @@ Before you retry an interrupted create:
   2. In the same provider block of the existing manifest, replace `issueAwsCredential: true` with `issue: sigv4`.
   3. Apply it in place. The existing key and its connection Secret are preserved.
 - **Hooks:** the legacy `webhook` and `socket` fields are unsupported. Hooks must reference a signed hook plugin installed on the gateway through `module`.
+- **Applied sensitive-input digests:** `busbar.crossplane.io/applied-sensitive-sha256` now holds an HMAC-SHA256 keyed by the admin credentials, not a plain SHA-256 of the Secret value. After the upgrade, or after rotating the admin token or client key, each Hook and Config re-applies its Secret-backed input once, the next time its workspace is rebuilt (for example after a provider restart), and records the new digest.
+- **Namespaced ProviderConfig Secret namespace:** a `spec.credentials.secretRef.namespace` that differs from the ProviderConfig's own namespace is now rejected instead of silently ignored. Set it to the ProviderConfig's namespace.
 
 ## Building & Testing
 

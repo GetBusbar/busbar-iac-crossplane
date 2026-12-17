@@ -8,5 +8,7 @@ spec:
     source: Secret
     secretRef:
       name: example-creds
+      # Must equal metadata.namespace: a namespaced ProviderConfig can only
+      # read a Secret in its own namespace, and other values are rejected.
       namespace: crossplane-system
       key: credentials

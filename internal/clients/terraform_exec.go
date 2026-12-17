@@ -90,6 +90,10 @@ func wrapExecErr(err error) error {
 	return err
 }
 
+// tenantEnvironment routes tenant Terraform through the egress proxy. Go never
+// proxies loopback targets, whatever NO_PROXY says, so this also relies on the
+// pinned terraform-provider-busbar refusing HTTP redirects (see
+// TERRAFORM_PROVIDER_REF in the Makefile) and on tenant endpoints being public.
 func tenantEnvironment(env []string, proxy string) []string {
 	filtered := make([]string, 0, len(env)+6)
 	for _, entry := range env {

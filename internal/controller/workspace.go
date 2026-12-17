@@ -132,7 +132,7 @@ func (s *WorkspaceStore) prepare(ctx context.Context, secrets resource.SecretCli
 	if err != nil {
 		return "", err
 	}
-	if err := prepareState(ctx, producer); err != nil {
+	if err := prepareState(ctx, producer, original); err != nil {
 		return "", err
 	}
 	return dir, writeMainTF(dir, producer)
@@ -168,7 +168,9 @@ func clearExplicitForProviderFields(forProvider, initProvider any) {
 
 var errCorruptTerraformState = errors.New("corrupt terraform state")
 
-func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
+// original keeps the Kubernetes metadata.name. producer.Resource carries the
+// Terraform-label copy, which legacy Hook external names never used.
+func prepareState(ctx context.Context, producer *terraform.FileProducer, original resource.Terraformed) error {
 	tr := producer.Resource
 	path := filepath.Join(producer.Dir, stateFilename)
 	externalName := meta.GetExternalName(tr)
@@ -177,7 +179,7 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
 	if err != nil {
 		return err
 	}
-	if err := validateExternalName(tr, externalName); err != nil {
+	if err := validateExternalName(original, externalName); err != nil {
 		return err
 	}
 	if canReuseState(state, tr, externalName) {
@@ -320,8 +322,11 @@ func markSensitiveRotation(attrs map[string]any, producer *terraform.FileProduce
 	desired := instances[producer.Resource.GetName()].(map[string]any)
 	attribute := sensitiveInputAttribute(kind)
 	value, ok := desired[attribute].(string)
-	// A missing digest means the prior value is unknown, just like a mismatch.
-	if !ok || sensitiveDigest(value) == recorded {
+	if !ok {
+		return false
+	}
+	// A missing digest or key means the prior value is unknown, just like a mismatch.
+	if digest := sensitiveDigest(sensitiveDigestKey(producer.Setup), value); digest != "" && digest == recorded {
 		return false
 	}
 	attrs[attribute] = sensitiveRotationSentinel(value)
