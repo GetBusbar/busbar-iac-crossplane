@@ -349,7 +349,9 @@ func TestCleanupOrphanWorkspaceOnObserveFailure(t *testing.T) {
 			prep func(*namespaced.Hook)
 		}{
 			{"finalizer", func(h *namespaced.Hook) { h.Finalizers = []string{"finalizer.managedresource.crossplane.io"} }},
-			{"create marker", func(h *namespaced.Hook) { meta.AddAnnotations(h, map[string]string{meta.AnnotationKeyExternalCreatePending: "2026-12-17T00:00:00Z"}) }},
+			{"create marker", func(h *namespaced.Hook) {
+				meta.AddAnnotations(h, map[string]string{meta.AnnotationKeyExternalCreatePending: "2026-12-17T00:00:00Z"})
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
