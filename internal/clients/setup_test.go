@@ -142,19 +142,35 @@ func TestSetupClusterScopedErrors(t *testing.T) {
 
 func TestSetupNamespacedProviderConfigReadsOnlyItsOwnNamespace(t *testing.T) {
 	t.Setenv(envAllowedEndpointHosts, "")
-	// The ProviderConfig names another namespace's Secret; the provider must
-	// read the Secret of the same name from the managed resource's namespace.
+	// The ProviderConfig names another namespace's Secret. The provider must
+	// refuse it clearly, never reading the other namespace or silently
+	// substituting a same-named Secret from its own namespace.
 	pc := &namespacedv1beta1.ProviderConfig{ObjectMeta: metav1.ObjectMeta{Name: testDefault, Namespace: testTeamA}, Spec: secretCredentials("team-b")}
 	mg := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-2"}}
 	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testProviderConfig, Name: testDefault})
 	c := newClient(t, pc, credentialSecret(testTeamA, "team-a-token"), credentialSecret("team-b", "team-b-token"))
 
-	got, err := setup(t, c, mg)
-	if err != nil {
-		t.Fatal(err)
+	if got, err := setup(t, c, mg); err == nil || !strings.Contains(err.Error(), errNamespacedSecretRef) || !strings.Contains(err.Error(), `"team-b"`) {
+		t.Fatalf("setup = (%v, %v); want a secretRef namespace mismatch error", got, err)
 	}
-	if got["token"] != "team-a-token" {
-		t.Fatalf("token = %v; want the Secret from the managed resource's namespace", got["token"])
+
+	// An empty or matching namespace reads the Secret from the ProviderConfig's namespace.
+	for _, ref := range []string{"", testTeamA} {
+		current := &namespacedv1beta1.ProviderConfig{}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(pc), current); err != nil {
+			t.Fatal(err)
+		}
+		current.Spec.Credentials.SecretRef.Namespace = ref
+		if err := c.Update(context.Background(), current); err != nil {
+			t.Fatal(err)
+		}
+		got, err := setup(t, c, mg)
+		if err != nil {
+			t.Fatalf("secretRef namespace %q: %v", ref, err)
+		}
+		if got["token"] != "team-a-token" {
+			t.Fatalf("secretRef namespace %q: token = %v; want the Secret from the managed resource's namespace", ref, got["token"])
+		}
 	}
 	usages := &namespacedv1beta1.ProviderConfigUsageList{}
 	if err := c.List(context.Background(), usages, client.InNamespace(testTeamA)); err != nil {
@@ -421,6 +437,9 @@ func TestSetupClusterProviderConfigEnforcesAllowedNamespaces(t *testing.T) {
 }
 
 func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
+	// Pin an empty allowlist so the IP and hostname checks, not an ambient
+	// allowlist, are what reject each endpoint below.
+	t.Setenv(envAllowedEndpointHosts, "")
 	mg := func() resource.Managed {
 		m := &namespacedbusbar.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: testKey, Namespace: testTeamA, UID: "uid-ssrf"}}
 		m.SetProviderConfigReference(&xpv1.ProviderConfigReference{Kind: testProviderConfig, Name: testDefault})
@@ -445,9 +464,16 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 		"https://[::a9fe:a9fe]:8081",
 		"https://[64:ff9b::a9fe:a9fe]:8081",
 		"https://[64:ff9b:1::1]:8081",
+		"https://[100::1]:8081",
 		"https://[2001::1]:8081",
+		"https://[2001:2::1]:8081",
+		"https://[2001:10::1]:8081",
+		"https://[2001:20::1]:8081",
 		"https://[2001:db8::1]:8081",
 		"https://[2002:a9fe:a9fe::1]:8081",
+		"https://[3fff::1]:8081",
+		"https://[5f00::1]:8081",
+		"https://[fec0::10]:8081",
 		"https://[fd00::1]:8081",
 		"https://[fe80::1]:8081",
 		"https://0.0.0.0:8081",

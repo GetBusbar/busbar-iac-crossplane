@@ -4,3 +4,23 @@ metadata:
   name: provider-busbar
 spec:
   package: ghcr.io/getbusbar/provider-busbar:v0.2.0
+  runtimeConfigRef:
+    apiVersion: pkg.crossplane.io/v1beta1
+    kind: DeploymentRuntimeConfig
+    name: provider-busbar
+---
+# The manager's graceful shutdown timeout is 90s. On SIGTERM this lets it finish
+# publishing a VirtualKey connection Secret, or revoke an unpublished key.
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: provider-busbar
+spec:
+  deploymentTemplate:
+    spec:
+      selector: {}
+      template:
+        spec:
+          terminationGracePeriodSeconds: 90
+          containers:
+            - name: package-runtime

@@ -39,6 +39,7 @@ const (
 	errNamespacedCredentials = "credentials of a namespaced ProviderConfig must set endpoint and token"
 	errNamespaceNotAllowed   = "namespace is not permitted to use ClusterProviderConfig"
 	errNamespacedEndpoint    = "endpoint of a namespaced ProviderConfig is not permitted"
+	errNamespacedSecretRef   = "a namespaced ProviderConfig can only read a Secret in its own namespace"
 
 	// AllowedEndpointHostsEnv optionally restricts namespaced ProviderConfig
 	// endpoints to a comma-separated list of exact hostnames or ".domain" suffixes.
@@ -58,9 +59,16 @@ var restrictedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("::/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"),
+	netip.MustParsePrefix("fec0::/10"),
 }
 
 // keyEndpoint is the credentials key that names the Busbar API endpoint.
@@ -346,6 +354,11 @@ func modernCredentials(pc client.Object, namespace string) (*namespacedv1beta1.P
 	case *namespacedv1beta1.ProviderConfig:
 		credentials := namespacedv1beta1.ProviderCredentials(*pc.Spec.Credentials.DeepCopy())
 		if credentials.SecretRef != nil {
+			// A namespaced ProviderConfig may only read Secrets in its own
+			// namespace. Reject another namespace instead of silently ignoring it.
+			if ref := credentials.SecretRef.Namespace; ref != "" && ref != namespace {
+				return nil, false, errors.Errorf("%s: spec.credentials.secretRef.namespace %q must be empty or match the ProviderConfig namespace %q", errNamespacedSecretRef, ref, namespace)
+			}
 			credentials.SecretRef.Namespace = namespace
 		}
 		return &credentials, true, nil

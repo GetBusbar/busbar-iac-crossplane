@@ -172,20 +172,51 @@ func TestInstallExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err = yaml.ToJSON(data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var object struct {
+	type installObject struct {
+		Kind     string `json:"kind"`
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
 		Spec struct {
-			Package string `json:"package"`
+			Package          string `json:"package"`
+			RuntimeConfigRef struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"runtimeConfigRef"`
+			DeploymentTemplate struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds"`
+						} `json:"spec"`
+					} `json:"template"`
+				} `json:"spec"`
+			} `json:"deploymentTemplate"`
 		} `json:"spec"`
 	}
-	if err := json.Unmarshal(data, &object); err != nil {
-		t.Fatal(err)
+	objects := map[string]installObject{}
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(data), 4096)
+	for {
+		var item installObject
+		if err := decoder.Decode(&item); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		objects[item.Kind] = item
 	}
-	if object.Spec.Package != "ghcr.io/getbusbar/provider-busbar:v0.2.0" {
+	provider := objects["Provider"]
+	if provider.Spec.Package != "ghcr.io/getbusbar/provider-busbar:v0.2.0" {
 		t.Fatal("install example must use the published busbar package")
+	}
+	// The pod must outlive the manager's 90s graceful shutdown, or SIGKILL can
+	// interrupt VirtualKey Secret publication or unpublished-key revocation.
+	runtimeConfig, ok := objects[provider.Spec.RuntimeConfigRef.Kind]
+	if provider.Spec.RuntimeConfigRef.Kind != "DeploymentRuntimeConfig" || !ok || runtimeConfig.Metadata.Name != provider.Spec.RuntimeConfigRef.Name {
+		t.Fatal("install example must reference its bundled DeploymentRuntimeConfig")
+	}
+	if grace := runtimeConfig.Spec.DeploymentTemplate.Spec.Template.Spec.TerminationGracePeriodSeconds; grace == nil || *grace < 90 {
+		t.Fatal("install example must set terminationGracePeriodSeconds to at least 90")
 	}
 }
 

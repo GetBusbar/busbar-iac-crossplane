@@ -2,6 +2,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
+
+// Serialised: writing an executable and exec'ing it from parallel threads can hit ETXTBSY.
+static SERIAL: Mutex<()> = Mutex::new(());
 
 struct Fixture(PathBuf);
 
@@ -90,6 +94,7 @@ esac
 
 #[test]
 fn generation_recreates_a_missing_output() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = generation_fixture("generation-missing");
     let output = fixture.run(&["scripts/generate.sh", "provider", "docs"]);
     assert!(output.status.success(), "{output:?}");
@@ -105,6 +110,7 @@ fn generation_recreates_a_missing_output() {
 
 #[test]
 fn generation_rollback_removes_new_output_and_restores_backups() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = generation_fixture("generation-rollback");
     fixture.executable(
         "bin/mv",
@@ -139,6 +145,7 @@ exec /bin/mv "$@"
 
 #[test]
 fn tool_archive_pruning_preserves_module_downloads() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new("go-tool-cache");
     fixture.write(
         "scripts/ci-go-setup.sh",

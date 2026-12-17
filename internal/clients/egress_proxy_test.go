@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -44,6 +45,45 @@ func TestEgressProxyRejectsRequests(t *testing.T) {
 		if got := proxyStatus(t, proxy.Host, tc.method, tc.target, tc.auth); got != tc.status {
 			t.Errorf("%s %s returned %d, want %d", tc.method, tc.target, got, tc.status)
 		}
+	}
+}
+
+// The default deployment has no allowlist, so the forbidden IP and hostname
+// checks are the only authority-stage defence.
+func TestEgressProxyRejectsNonPublicAuthorityWithoutAllowlist(t *testing.T) {
+	var dials atomic.Int32
+	proxy := &egressProxy{
+		auth: "fixture",
+		dial: func(_ context.Context, _, address string) (net.Conn, error) {
+			dials.Add(1)
+			return nil, fmt.Errorf("fixture refuses to dial %s", address)
+		},
+	}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+	for _, target := range []string{
+		"127.0.0.1:443",
+		"[::1]:443",
+		"169.254.169.254:443",
+		"10.0.0.1:443",
+		"[fec0::1]:443",
+		"localhost:443",
+		"metadata.google.internal:443",
+		"kubernetes.default.svc:443",
+	} {
+		if _, err := connectDestination(target, ""); err == nil {
+			t.Errorf("connectDestination(%q, \"\") = nil error; want rejection", target)
+		}
+		if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, target, proxy.auth); got != http.StatusForbidden {
+			t.Errorf("CONNECT %s returned %d, want %d", target, got, http.StatusForbidden)
+		}
+	}
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("non-public CONNECT targets reached the dialer %d times, want 0", n)
+	}
+	// A public hostname passes the authority stage and reaches the dialer.
+	if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, "gateway.example.com:443", proxy.auth); got != http.StatusBadGateway || dials.Load() != 1 {
+		t.Fatalf("CONNECT gateway.example.com:443 returned %d after %d dials, want %d after 1", got, dials.Load(), http.StatusBadGateway)
 	}
 }
 

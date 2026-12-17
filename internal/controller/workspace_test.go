@@ -118,6 +118,7 @@ const (
 	testAuditHook      = "audit"
 	testTeamNamespace  = "team"
 	testTeamANamespace = "team-a"
+	testAdminToken     = "fixture-admin-token"
 )
 
 func fixtureState(attrs string) *tfjson.StateV4 {
@@ -897,11 +898,18 @@ func (s workspaceSecretFixture) GetSecretValue(_ context.Context, sel xpv1.Secre
 	return s.data[sel.Key], nil
 }
 
+// fixtureSetup carries an admin token, which keys applied-input digests.
+func fixtureSetup() terraform.Setup {
+	return terraform.Setup{
+		Requirement:   terraform.ProviderRequirement{Source: testProviderSource},
+		Configuration: terraform.ProviderConfiguration{credentialToken: testAdminToken},
+	}
+}
+
 func prepareWorkspaceFixture(t *testing.T, store *WorkspaceStore, obj resource.Terraformed, secrets resource.SecretClient) string {
 	t.Helper()
 	cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
-	setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
-	dir, err := store.prepare(t.Context(), secrets, obj, setup, cfg)
+	dir, err := store.prepare(t.Context(), secrets, obj, fixtureSetup(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1005,7 +1013,7 @@ func TestWorkspaceMarksSensitiveInputWithoutAppliedDigest(t *testing.T) {
 			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
 			t.Cleanup(func() { _ = store.Remove(tc.obj) })
 			secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(desired)}}
-			setup := terraform.Setup{Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+			setup := fixtureSetup()
 			cfg := tc.provider.Resources[kind]
 			dir, err := store.prepare(t.Context(), secrets, tc.obj, setup, cfg)
 			if err != nil {
@@ -1018,7 +1026,7 @@ func TestWorkspaceMarksSensitiveInputWithoutAppliedDigest(t *testing.T) {
 			if err := store.Remove(tc.obj); err != nil {
 				t.Fatal(err)
 			}
-			meta.AddAnnotations(tc.obj, map[string]string{appliedSensitiveDigestAnnotation: sensitiveDigest(desired)})
+			meta.AddAnnotations(tc.obj, map[string]string{appliedSensitiveDigestAnnotation: sensitiveDigest(sensitiveDigestKey(setup), desired)})
 			dir, err = store.prepare(t.Context(), secrets, tc.obj, setup, cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -1067,7 +1075,8 @@ func TestWorkspacePreservesPendingSensitiveRotation(t *testing.T) {
 			const newValue = "{}"
 			secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(oldValue)}}
 			prepareWorkspaceFixture(t, store, obj, secrets)
-			external := &externalClient{kube: kube, ExternalClient: managed.ExternalClientFns{
+			key := sensitiveDigestKey(fixtureSetup())
+			external := &externalClient{kube: kube, digestKey: key, ExternalClient: managed.ExternalClientFns{
 				CreateFn: func(context.Context, xpresource.Managed) (managed.ExternalCreation, error) {
 					return managed.ExternalCreation{}, nil
 				},
@@ -1082,7 +1091,7 @@ func TestWorkspacePreservesPendingSensitiveRotation(t *testing.T) {
 			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(obj), fresh); err != nil {
 				t.Fatal(err)
 			}
-			if got := fresh.GetAnnotations()[appliedSensitiveDigestAnnotation]; got != sensitiveDigest(oldValue) ||
+			if got := fresh.GetAnnotations()[appliedSensitiveDigestAnnotation]; got != sensitiveDigest(key, oldValue) ||
 				obj.GetAnnotations()[appliedSensitiveDigestAnnotation] != got {
 				t.Fatal("creation did not record the digest of the applied input")
 			}
@@ -1105,7 +1114,7 @@ func TestWorkspacePreservesPendingSensitiveRotation(t *testing.T) {
 			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(obj), fresh); err != nil {
 				t.Fatal(err)
 			}
-			if fresh.GetAnnotations()[appliedSensitiveDigestAnnotation] != sensitiveDigest(newValue) {
+			if fresh.GetAnnotations()[appliedSensitiveDigestAnnotation] != sensitiveDigest(key, newValue) {
 				t.Fatal("update did not persist the rotated input digest")
 			}
 		})
@@ -1219,13 +1228,13 @@ func TestSeedWorkspaceStateRemovesPartialStateOnFailure(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("corrupt state file was not removed after failure: %v", err)
 	}
-	if err := prepareState(t.Context(), producer); err != nil {
+	if err := prepareState(t.Context(), producer, producer.Resource); err != nil {
 		t.Fatalf("subsequent prepareState failed after cleanup: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareState(t.Context(), producer); err != nil {
+	if err := prepareState(t.Context(), producer, producer.Resource); err != nil {
 		t.Fatalf("prepareState failed to recover pre-existing corrupt state: %v", err)
 	}
 	if state, err := readState(path); err != nil || stateIdentity(state, virtualKeyKind) != recordedID {
@@ -1286,7 +1295,7 @@ func TestPrepareStatePreservesCorruptStateErrorWithoutExternalName(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareState(t.Context(), producer); !errors.Is(err, errCorruptTerraformState) {
+	if err := prepareState(t.Context(), producer, producer.Resource); !errors.Is(err, errCorruptTerraformState) {
 		t.Fatalf("expected errCorruptTerraformState without external-name, got %v", err)
 	}
 }
@@ -1326,7 +1335,7 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareState(t.Context(), producer); err == nil || !strings.Contains(err.Error(), "adopt-existing-hook") {
+		if err := prepareState(t.Context(), producer, producer.Resource); err == nil || !strings.Contains(err.Error(), "adopt-existing-hook") {
 			t.Fatalf("prepareState(%s -> %s) = %v, want adoption guard error", attempt.ns, attempt.externalName, err)
 		}
 	}
@@ -1353,7 +1362,7 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := prepareState(t.Context(), producer); err != nil {
+		if err := prepareState(t.Context(), producer, producer.Resource); err != nil {
 			t.Fatalf("prepareState for upgraded hook (%q, readyOnly=%t) failed: %v", tc.legacyName, tc.readyOnly, err)
 		}
 	}
@@ -1369,7 +1378,7 @@ func TestNamespacedHookExternalNamePreventsCrossNamespaceAdoption(t *testing.T) 
 		t.Fatal(err)
 	}
 	meta.AddAnnotations(foreign, map[string]string{hookAdoptAnnotation: "true"})
-	if err := prepareState(t.Context(), producer); err != nil {
+	if err := prepareState(t.Context(), producer, producer.Resource); err != nil {
 		t.Fatalf("prepareState with explicit opt-in failed: %v", err)
 	}
 }

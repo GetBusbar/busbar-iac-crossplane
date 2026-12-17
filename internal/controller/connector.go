@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,12 +38,18 @@ import (
 const (
 	appliedSensitiveDigestAnnotation = "busbar.crossplane.io/applied-sensitive-sha256"
 	hookAdoptAnnotation              = "busbar.crossplane.io/adopt-existing-hook"
-	terraformImport                  = "import"
-	terraformApply                   = "apply"
-	terraformNoLock                  = "-lock=false"
-	virtualKeyCreateTimeout          = 25 * time.Second
-	publishTimeout                   = 15 * time.Second
-	revokeTimeout                    = 30 * time.Second
+	// createOutcomeUnknownAnnotation blocks VirtualKey create retries after an
+	// apply was cut off by its deadline and may have minted an untracked key.
+	createOutcomeUnknownAnnotation = "busbar.crossplane.io/create-outcome-unknown"
+	// maxHookNameLength is the busbar_hook name limit in the pinned provider schema.
+	maxHookNameLength       = 256
+	credentialToken         = "token"
+	terraformImport         = "import"
+	terraformApply          = "apply"
+	terraformNoLock         = "-lock=false"
+	virtualKeyCreateTimeout = 25 * time.Second
+	publishTimeout          = 15 * time.Second
+	revokeTimeout           = 30 * time.Second
 
 	// UnpublishedKeyRollbackBudget covers publication and revocation in sequence.
 	UnpublishedKeyRollbackBudget = publishTimeout + revokeTimeout
@@ -71,6 +79,9 @@ func (e *NamespacedHookExternalName) Initialize(ctx context.Context, mg xpresour
 	name := mg.GetName()
 	if ns := mg.GetNamespace(); ns != "" {
 		name = ns + "." + name
+	}
+	if len(name) > maxHookNameLength {
+		return fmt.Errorf("generated Hook name \"<namespace>.<name>\" is %d characters, but Busbar allows at most %d; shorten metadata.name, or set crossplane.io/external-name and %s=true", len(name), maxHookNameLength, hookAdoptAnnotation)
 	}
 	meta.SetExternalName(mg, name)
 	return e.kube.Update(ctx, mg)
@@ -104,6 +115,7 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 			executor:                  clients.TerraformExecutor(ts.ClientMetadata[clients.NamespaceOwned]),
 			kube:                      kube,
 			filter:                    terraformOutputFilter(ts),
+			digestKey:                 sensitiveDigestKey(ts),
 			managementPoliciesEnabled: store.flags.Enabled(feature.EnableBetaManagementPolicies),
 		}, nil
 	})
@@ -151,6 +163,7 @@ type externalClient struct {
 	executor                  kexec.Interface
 	kube                      client.Client
 	filter                    func(string) string
+	digestKey                 []byte
 	managementPoliciesEnabled bool
 }
 
@@ -351,27 +364,56 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 	if isReadOrDeleteOnly(mg) {
 		return managed.ExternalCreation{}, errors.New("cannot create a read/delete-only resource")
 	}
+	if mg.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
+		return managed.ExternalCreation{}, errCreateOutcomeUnknown
+	}
 	reserved, err := e.reserveConnectionSecret(ctx, mg)
 	if err != nil {
 		return managed.ExternalCreation{}, err
 	}
-	createCtx := ctx
 	if reserved != nil {
-		var cancel context.CancelFunc
-		createCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), virtualKeyCreateTimeout)
-		defer cancel()
+		return e.createVirtualKey(ctx, mg, reserved)
 	}
-	creation, err := e.ExternalClient.Create(createCtx, mg)
+	creation, err := e.ExternalClient.Create(ctx, mg)
 	if err != nil {
 		return creation, err
 	}
-	if reserved == nil {
-		return creation, e.recordAppliedSensitiveDigest(ctx, mg)
+	return creation, e.recordAppliedSensitiveDigest(ctx, mg)
+}
+
+func (e *externalClient) createVirtualKey(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret) (managed.ExternalCreation, error) {
+	createCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), virtualKeyCreateTimeout)
+	defer cancel()
+	creation, err := e.ExternalClient.Create(createCtx, mg)
+	if err != nil {
+		if createCtx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+			return creation, e.markCreateOutcomeUnknown(ctx, mg, err)
+		}
+		return creation, err
 	}
 	if err := e.publishMintedCredentials(ctx, mg, reserved, creation.ConnectionDetails); err != nil {
 		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, err)
 	}
 	return creation, nil
+}
+
+var errCreateOutcomeUnknown = errors.New("VirtualKey create timed out and may have minted a key on the gateway; " +
+	"check GET /api/v1/admin/keys, revoke or adopt any such key, then remove the " + createOutcomeUnknownAnnotation + " annotation to allow a retry")
+
+// A detached apply that ran out of time may have committed on the gateway
+// without Terraform recording state. Crossplane marks the create as failed,
+// which would allow a retry to mint a second key, so block retries explicitly.
+func (e *externalClient) markCreateOutcomeUnknown(ctx context.Context, mg xpresource.Managed, applyErr error) error {
+	markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	defer cancel()
+	annotations := map[string]string{createOutcomeUnknownAnnotation: time.Now().UTC().Format(time.RFC3339)}
+	if err := e.patchAnnotations(markCtx, mg, annotations); err != nil {
+		// Crossplane still persists the in-memory annotations with its
+		// external-create-failed marker.
+		meta.AddAnnotations(mg, annotations)
+		return fmt.Errorf("%w: %w; record %s annotation: %w", errCreateOutcomeUnknown, applyErr, createOutcomeUnknownAnnotation, err)
+	}
+	return fmt.Errorf("%w: %w", errCreateOutcomeUnknown, applyErr)
 }
 
 func (e *externalClient) publishMintedCredentials(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret, details managed.ConnectionDetails) error {
@@ -406,24 +448,29 @@ func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *
 func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, persistErr error) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
-	if err := e.destroyUnpublishedKey(cleanupCtx, mg); err != nil {
-		return fmt.Errorf("persist VirtualKey connection Secret: %w; revocation failed (manual cleanup may be required): %w", persistErr, err)
+	tr, ok := mg.(resource.Terraformed)
+	if !ok {
+		return revocationFailed(persistErr, errors.New("expected terraformed resource"))
+	}
+	restore, err := allowUnpublishedKeyDestroy(tr)
+	if err != nil {
+		return revocationFailed(persistErr, err)
+	}
+	_, err = e.ExternalClient.Delete(cleanupCtx, mg)
+	// Report the destroy guard separately: failing to restore it does not
+	// mean the key survived.
+	restoreErr := restore()
+	if err != nil {
+		return revocationFailed(persistErr, errors.Join(err, restoreErr))
+	}
+	if restoreErr != nil {
+		return fmt.Errorf("persist VirtualKey connection Secret: %w; newly minted key revoked; restore workspace destroy guard: %w", persistErr, restoreErr)
 	}
 	return fmt.Errorf("persist VirtualKey connection Secret: %w; newly minted key revoked", persistErr)
 }
 
-func (e *externalClient) destroyUnpublishedKey(ctx context.Context, mg xpresource.Managed) (err error) {
-	tr, ok := mg.(resource.Terraformed)
-	if !ok {
-		return errors.New("expected terraformed resource")
-	}
-	restore, err := allowUnpublishedKeyDestroy(tr)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, restore()) }()
-	_, err = e.ExternalClient.Delete(ctx, mg)
-	return err
+func revocationFailed(persistErr, err error) error {
+	return fmt.Errorf("persist VirtualKey connection Secret: %w; revocation failed (manual cleanup may be required): %w", persistErr, err)
 }
 
 func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (managed.ExternalUpdate, error) {
@@ -455,15 +502,49 @@ func sensitiveInputAttribute(kind string) string {
 	}
 }
 
-func sensitiveDigest(value string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+// sensitiveDigestKey derives the key for applied-input digests from the admin
+// credentials, so readers of the managed resource who cannot read its Secret
+// cannot test guesses of the Secret content against the annotation. It
+// returns nil when no secret credential material is available.
+func sensitiveDigestKey(setup terraform.Setup) []byte {
+	tenant := setup.ClientMetadata[clients.NamespaceOwned] != ""
+	h := sha256.New()
+	_, _ = h.Write([]byte(appliedSensitiveDigestAnnotation))
+	found := false
+	for _, source := range [...]struct{ key, env string }{
+		{credentialToken, "BUSBAR_ADMIN_TOKEN"},
+		{"client_key_pem", "BUSBAR_CLIENT_KEY_PEM"},
+	} {
+		value, _ := setup.Configuration[source.key].(string)
+		if value == "" && !tenant {
+			// Cluster-owned configurations fall back to the provider environment.
+			value = os.Getenv(source.env)
+		}
+		found = found || value != ""
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(value))
+	}
+	if !found {
+		return nil
+	}
+	return h.Sum(nil)
+}
+
+// sensitiveDigest returns an HMAC-SHA256 of value, or "" without a key.
+func sensitiveDigest(key []byte, value string) string {
+	if len(key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(value))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 var unescapeTerraformLiteral = strings.NewReplacer("$${", "${", "%%{", "%{")
 
-func workspaceSensitiveDigest(mg xpresource.Managed) (string, error) {
+func workspaceSensitiveDigest(mg xpresource.Managed, key []byte) (string, error) {
 	tr, ok := mg.(resource.Terraformed)
-	if !ok {
+	if !ok || len(key) == 0 {
 		return "", nil
 	}
 	kind := tr.GetTerraformResourceType()
@@ -487,24 +568,32 @@ func workspaceSensitiveDigest(mg xpresource.Managed) (string, error) {
 	}
 	// Hash the exact input passed to Terraform, even if its Secret has
 	// changed again since this workspace was prepared.
-	return sensitiveDigest(unescapeTerraformLiteral.Replace(value)), nil
+	return sensitiveDigest(key, unescapeTerraformLiteral.Replace(value)), nil
 }
 
 func (e *externalClient) recordAppliedSensitiveDigest(ctx context.Context, mg xpresource.Managed) error {
-	digest, err := workspaceSensitiveDigest(mg)
+	digest, err := workspaceSensitiveDigest(mg, e.digestKey)
 	if err != nil {
 		return fmt.Errorf("read applied sensitive input: %w", err)
 	}
 	if digest == "" || mg.GetAnnotations()[appliedSensitiveDigestAnnotation] == digest {
 		return nil
 	}
-	annotations := map[string]string{appliedSensitiveDigestAnnotation: digest}
+	if err := e.patchAnnotations(ctx, mg, map[string]string{appliedSensitiveDigestAnnotation: digest}); err != nil {
+		return fmt.Errorf("record applied sensitive input: %w", err)
+	}
+	return nil
+}
+
+// patchAnnotations persists annotations with an optimistic lock and mirrors
+// them, and the new resourceVersion, onto mg.
+func (e *externalClient) patchAnnotations(ctx context.Context, mg xpresource.Managed, annotations map[string]string) error {
 	if e.kube != nil {
 		updated := mg.DeepCopyObject().(xpresource.Managed)
 		meta.AddAnnotations(updated, annotations)
 		patch := client.MergeFromWithOptions(mg, client.MergeFromWithOptimisticLock{})
 		if err := e.kube.Patch(ctx, updated, patch); err != nil {
-			return fmt.Errorf("record applied sensitive input: %w", err)
+			return err
 		}
 		mg.SetResourceVersion(updated.GetResourceVersion())
 	}

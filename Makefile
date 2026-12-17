@@ -16,6 +16,10 @@ TERRAFORM_VERSION_VALID := $(shell [ "$(TERRAFORM_VERSION)" = "`printf "$(TERRAF
 # The generation pipeline reads its actual schema (config/schema.json).
 export TERRAFORM_PROVIDER_SOURCE ?= getbusbar/busbar
 export TERRAFORM_PROVIDER_REPO ?= https://github.com/GetBusbar/terraform-provider-busbar
+# Tenant egress relies on this revision's admin HTTP client refusing redirects
+# (CheckRedirect returns http.ErrUseLastResponse): Go bypasses HTTP(S)_PROXY for
+# loopback targets, so a followed redirect could skip the egress proxy.
+# Re-verify this whenever the ref changes.
 export TERRAFORM_PROVIDER_REF ?= d0d57c8c52c033755857e2f9b2595590f1eb6fbc
 export TERRAFORM_PROVIDER_GO_VERSION ?= 1.26.11
 export TERRAFORM_PROVIDER_VERSION ?= 0.1.0
