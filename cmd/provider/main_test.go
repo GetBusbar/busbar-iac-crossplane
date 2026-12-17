@@ -27,11 +27,11 @@ import (
 )
 
 func TestGracefulShutdownCoversUnpublishedKeyRollback(t *testing.T) {
-	const rollbackBudget = controller.UnpublishedKeyRollbackBudget
+	const budget = controller.VirtualKeyCreateBudget
 	var options ctrl.Options
 	setGracefulShutdown(&options)
-	if options.GracefulShutdownTimeout == nil || *options.GracefulShutdownTimeout <= rollbackBudget {
-		t.Fatalf("manager graceful shutdown timeout must exceed %s", rollbackBudget)
+	if options.GracefulShutdownTimeout == nil || *options.GracefulShutdownTimeout <= budget {
+		t.Fatalf("manager graceful shutdown timeout must exceed %s", budget)
 	}
 }
 

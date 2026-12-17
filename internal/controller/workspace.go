@@ -178,6 +178,12 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer) error {
 	if tr.GetTerraformResourceType() == configKind && externalName != "" && externalName != configExternalName {
 		return errors.New("config adoption requires external-name: config")
 	}
+	if tr.GetTerraformResourceType() == hookKind && tr.GetNamespace() != "" && externalName != "" {
+		prefix := tr.GetNamespace() + "-"
+		if !strings.HasPrefix(externalName, prefix) && tr.GetAnnotations()[hookAdoptAnnotation] != "true" {
+			return errors.New("namespaced Hook external-name must start with '<namespace>-' or set busbar.crossplane.io/adopt-existing-hook=true")
+		}
+	}
 	if canReuseState(state, tr, externalName) {
 		return nil
 	}

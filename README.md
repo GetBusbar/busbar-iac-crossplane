@@ -108,7 +108,7 @@ kubectl apply -f examples/cluster/busbar/config.yaml
 ### VirtualKey
 
 - **Connection Secret:** set `spec.writeConnectionSecretToRef` before you create a VirtualKey, because Busbar returns the credential only once, when the key is minted. An observe-only resource can omit the Secret reference.
-- **Immutable fields:** VirtualKey names, allowed pools, and AWS credential issuance cannot be changed.
+- **Immutable fields:** VirtualKey names, allowed pools, `expiresAt`, `expiresIn`, `labels`, and AWS credential issuance cannot be changed.
 - **Replacing a VirtualKey:**
   1. Create a second managed resource with the desired settings and a new Secret.
   2. Move consumers to the new key.

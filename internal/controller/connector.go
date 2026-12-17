@@ -34,15 +34,46 @@ import (
 
 const (
 	appliedSensitiveDigestAnnotation = "busbar.crossplane.io/applied-sensitive-sha256"
+	hookAdoptAnnotation              = "busbar.crossplane.io/adopt-existing-hook"
 	terraformImport                  = "import"
 	terraformApply                   = "apply"
 	terraformNoLock                  = "-lock=false"
+	virtualKeyCreateTimeout          = 25 * time.Second
 	publishTimeout                   = 15 * time.Second
 	revokeTimeout                    = 30 * time.Second
 
 	// UnpublishedKeyRollbackBudget covers publication and revocation in sequence.
 	UnpublishedKeyRollbackBudget = publishTimeout + revokeTimeout
+
+	// VirtualKeyCreateBudget covers detached VirtualKey apply plus publication/revocation.
+	VirtualKeyCreateBudget = virtualKeyCreateTimeout + UnpublishedKeyRollbackBudget
 )
+
+// NamespacedHookExternalName initializes a namespaced Hook's crossplane.io/external-name
+// to "<namespace>-<name>" when unset so two namespaces sharing a ClusterProviderConfig
+// cannot silently collide on or adopt each other's gateway hook.
+type NamespacedHookExternalName struct {
+	kube client.Client
+}
+
+// NewNamespacedHookExternalName returns an initializer that prefixes namespaced Hook
+// external names with "<namespace>-".
+func NewNamespacedHookExternalName(kube client.Client) *NamespacedHookExternalName {
+	return &NamespacedHookExternalName{kube: kube}
+}
+
+// Initialize sets crossplane.io/external-name to "<namespace>-<name>" if empty.
+func (e *NamespacedHookExternalName) Initialize(ctx context.Context, mg xpresource.Managed) error {
+	if meta.GetExternalName(mg) != "" {
+		return nil
+	}
+	name := mg.GetName()
+	if ns := mg.GetNamespace(); ns != "" {
+		name = ns + "-" + name
+	}
+	meta.SetExternalName(mg, name)
+	return e.kube.Update(ctx, mg)
+}
 
 func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.SetupFn, cfg *config.Resource, opts ...upjet.Option) managed.ExternalConnector {
 	return managed.ExternalConnectorFn(func(ctx context.Context, mg xpresource.Managed) (managed.ExternalClient, error) {
@@ -77,11 +108,22 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 	})
 }
 
-// A deleted resource with no external name and no create attempt never reached
-// the gateway, so its finalizer must not depend on provider config access.
+// A deleted resource with no create attempt never reached the gateway, so its
+// finalizer must not depend on provider config access. For Hooks, whose external
+// name is populated by the initializer before Connect, absence of both create
+// markers proves no create occurred unless adoption or read/delete-only mode applies.
 func neverCreated(mg xpresource.Managed) bool {
-	return meta.WasDeleted(mg) && meta.GetExternalName(mg) == "" &&
-		mg.GetAnnotations()[meta.AnnotationKeyExternalCreatePending] == ""
+	if !meta.WasDeleted(mg) {
+		return false
+	}
+	ann := mg.GetAnnotations()
+	if ann[meta.AnnotationKeyExternalCreatePending] != "" || ann[meta.AnnotationKeyExternalCreateSucceeded] != "" {
+		return false
+	}
+	if tr, ok := mg.(resource.Terraformed); ok && tr.GetTerraformResourceType() == hookKind {
+		return !isReadOrDeleteOnly(mg) && ann[hookAdoptAnnotation] != "true"
+	}
+	return meta.GetExternalName(mg) == ""
 }
 
 type externalClient struct {
@@ -294,7 +336,13 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 	if err != nil {
 		return managed.ExternalCreation{}, err
 	}
-	creation, err := e.ExternalClient.Create(ctx, mg)
+	createCtx := ctx
+	if reserved != nil {
+		var cancel context.CancelFunc
+		createCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), virtualKeyCreateTimeout)
+		defer cancel()
+	}
+	creation, err := e.ExternalClient.Create(createCtx, mg)
 	if err != nil {
 		return creation, err
 	}

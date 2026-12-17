@@ -436,6 +436,18 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 		"https://172.16.0.5:8081",
 		"https://192.168.1.10:8081",
 		"https://100.64.0.1:8081",
+		"https://192.0.0.1:8081",
+		"https://192.0.2.1:8081",
+		"https://198.18.0.1:8081",
+		"https://198.51.100.1:8081",
+		"https://203.0.113.1:8081",
+		"https://240.0.0.1:8081",
+		"https://[::a9fe:a9fe]:8081",
+		"https://[64:ff9b::a9fe:a9fe]:8081",
+		"https://[64:ff9b:1::1]:8081",
+		"https://[2001::1]:8081",
+		"https://[2001:db8::1]:8081",
+		"https://[2002:a9fe:a9fe::1]:8081",
 		"https://[fd00::1]:8081",
 		"https://[fe80::1]:8081",
 		"https://0.0.0.0:8081",
@@ -480,6 +492,25 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 			secret.Data["credentials"] = []byte(`{"endpoint":"` + denied + `","token":"tok"}`)
 			if _, err := setup(t, newClient(t, pc, secret), mg()); err == nil || !strings.Contains(err.Error(), errNamespacedEndpoint) {
 				t.Fatalf("denied endpoint %q error = %v; want %q", denied, err, errNamespacedEndpoint)
+			}
+		}
+	})
+
+	t.Run("proxy dialer rejects non-loopback restricted prefixes", func(t *testing.T) {
+		dialer := newProxyDialer()
+		for _, target := range []string{
+			"192.0.2.1:8081",
+			"100.64.0.1:8081",
+			"[64:ff9b::a9fe:a9fe]:8081",
+			"[2002:a9fe:a9fe::1]:8081",
+		} {
+			if err := validateDialAddress("tcp", target, nil); err == nil {
+				t.Fatalf("validateDialAddress(%q) = nil; want error", target)
+			}
+			conn, err := dialer.DialContext(t.Context(), "tcp", target)
+			if err == nil {
+				_ = conn.Close()
+				t.Fatalf("dialer.DialContext(%q) succeeded; want error", target)
 			}
 		}
 	})

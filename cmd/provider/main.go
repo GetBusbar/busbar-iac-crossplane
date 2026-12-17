@@ -53,7 +53,7 @@ const (
 	tlsServerCertDirEnvVar  = "TLS_SERVER_CERTS_DIR"
 	certsDirEnvVar          = "CERTS_DIR"
 	tlsServerCertDir        = "/tls/server"
-	gracefulShutdownTimeout = 60 * time.Second
+	gracefulShutdownTimeout = 90 * time.Second
 )
 
 func setGracefulShutdown(options *ctrl.Options) {
