@@ -1605,3 +1605,35 @@ func TestStrictSecretClientRejectsMissingSecretOrKey(t *testing.T) {
 		t.Fatalf("prepare with missing key = %v; want explicit missing-key error", err)
 	}
 }
+
+func TestWorkspaceRedactsRawSensitiveInputs(t *testing.T) {
+	ref := xpv1.SecretReference{Name: "sensitive-input", Namespace: "redaction-team"}
+	const inputKey = "value"
+	const raw = `{"a":"$${x}","b":"${y}","c":"%{z}"}`
+	configObj := &cluster.Config{}
+	configObj.Spec.ForProvider.DocumentSecretRef = &xpv1.SecretKeySelector{SecretReference: ref, Key: inputKey}
+	hookObj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace}}
+	hookObj.Spec.ForProvider.SettingsSecretRef = &xpv1.LocalSecretKeySelector{
+		LocalSecretReference: xpv1.LocalSecretReference{Name: ref.Name}, Key: inputKey,
+	}
+	for _, obj := range []resource.Terraformed{configObj, hookObj} {
+		t.Run(obj.GetTerraformResourceType(), func(t *testing.T) {
+			obj.SetName("redaction")
+			obj.SetUID(uuid.NewUUID())
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(raw)}}
+			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
+			_, extra, err := store.prepareWithSecrets(t.Context(), secrets, obj, fixtureSetup(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filter := terraformOutputFilter(fixtureSetup(), extra...)
+			for _, leaked := range []string{raw, clients.EscapeTerraformTemplate(raw)} {
+				if got := filter("Error: " + leaked); strings.Contains(got, leaked) {
+					t.Fatalf("filter left the sensitive input in %q", got)
+				}
+			}
+		})
+	}
+}
