@@ -105,7 +105,7 @@ func generatedResourceReplacements(scope string) []replacement {
 		selector = "v1.LocalSecretKeySelector"
 	}
 	oldRule := "|| has(self.forProvider.documentSecretRef)"
-	replacements := make([]replacement, 0, 27)
+	replacements := make([]replacement, 0, 28)
 	replacements = append(replacements,
 		replacement{"zz_config_types.go", "DocumentSecretRef " + selector + " `json:\"documentSecretRef\" tf:\"-\"`", "DocumentSecretRef *" + selector + " `json:\"documentSecretRef,omitempty\" tf:\"-\"`", 2},
 		replacement{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},
@@ -124,6 +124,9 @@ func generatedResourceReplacements(scope string) []replacement {
 		replacements = append(replacements, replacement{"zz_virtualkey_terraformed.go", normalize(old), normalize(new), 1})
 	}
 	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "Preserve explicitly configured pool lists, including an explicit empty list.", "")...)
+	// Keep an explicit empty labels map through full-object updates, which the
+	// CEL immutability rule compares by presence.
+	replacements = append(replacements, replacement{"zz_virtualkey_types.go", `json:"labels,omitempty"`, `json:"labels,omitzero"`, 3})
 	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
 	replacements = append(replacements, mergedParametersReplacements()...)
 	replacements = append(replacements, lifecycleReplacements(scope)...)

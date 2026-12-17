@@ -15,10 +15,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 )
 
 // StartEgressProxy starts the authenticated CONNECT proxy for tenant workspaces.
-func StartEgressProxy(ctx context.Context, allowlist string) (string, error) {
+func StartEgressProxy(ctx context.Context, allowlist string, log logging.Logger) (string, error) {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", err
@@ -29,6 +31,7 @@ func StartEgressProxy(ctx context.Context, allowlist string) (string, error) {
 		auth:      "Basic " + base64.StdEncoding.EncodeToString([]byte(access.Username()+":"+password(access))),
 		allowlist: allowlist,
 		dial:      dialer.DialContext,
+		log:       log,
 	}
 	server := &http.Server{
 		Handler:           proxy,
@@ -50,16 +53,20 @@ type egressProxy struct {
 	auth      string
 	allowlist string
 	dial      func(context.Context, string, string) (net.Conn, error)
+	log       logging.Logger
 }
 
 func newProxyDialer() *net.Dialer {
 	return &net.Dialer{Timeout: 10 * time.Second, Control: validateDialAddress}
 }
 
+// errEgressNotPublic marks a dial refused by the tenant egress IP policy.
+var errEgressNotPublic = errors.New("egress destination is not a public IP address")
+
 func validateDialAddress(_, address string, _ syscall.RawConn) error {
 	destination, err := netip.ParseAddrPort(address)
 	if err != nil || isForbiddenIP(destination.Addr()) {
-		return errors.New("egress destination is not a public IP address")
+		return errEgressNotPublic
 	}
 	return nil
 }
@@ -81,6 +88,14 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream, err := p.dial(r.Context(), "tcp", target)
 	if err != nil {
+		denied := errors.Is(err, errEgressNotPublic)
+		if p.log != nil {
+			p.log.Info("Tenant egress dial failed", "target", target, "policyDenied", denied, "error", err)
+		}
+		if denied {
+			http.Error(w, "egress destination denied", http.StatusForbidden)
+			return
+		}
 		http.Error(w, "egress dial failed", http.StatusBadGateway)
 		return
 	}
