@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -26,12 +27,16 @@ func TestEgressProxyRejectsRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(proxy.User.Username()+":"+password(proxy.User)))
+	wrongPassword := "Basic " + base64.StdEncoding.EncodeToString([]byte(proxy.User.Username()+":wrong"))
+	wrongUser := "Basic " + base64.StdEncoding.EncodeToString([]byte("other:"+password(proxy.User)))
 	for _, tc := range []struct {
 		method, target, auth string
 		status               int
 	}{
 		{"GET", "http://gateway.example.com/", auth, http.StatusMethodNotAllowed},
 		{http.MethodConnect, "gateway.example.com:443", "", http.StatusProxyAuthRequired},
+		{http.MethodConnect, "gateway.example.com:443", wrongPassword, http.StatusProxyAuthRequired},
+		{http.MethodConnect, "gateway.example.com:443", wrongUser, http.StatusProxyAuthRequired},
 		{http.MethodConnect, "unauthorized.example.com:443", auth, http.StatusForbidden},
 		{http.MethodConnect, "127.0.0.1:443", auth, http.StatusForbidden},
 		{http.MethodConnect, "169.254.169.254:443", auth, http.StatusForbidden},
@@ -69,6 +74,63 @@ func TestEgressDialRejectsResolvedPrivateAddresses(t *testing.T) {
 	defer server.Close()
 	if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, "gateway.example.com:443", proxy.auth); got != http.StatusBadGateway {
 		t.Fatalf("CONNECT status = %d, want %d", got, http.StatusBadGateway)
+	}
+}
+
+func TestEgressProxyConnectRelaysTraffic(t *testing.T) {
+	proxy := &egressProxy{
+		auth:      "Basic " + base64.StdEncoding.EncodeToString([]byte("busbar:secret")),
+		allowlist: "gateway.example.com,busbar.example.xn--p1ai",
+		dial: func(_ context.Context, _, _ string) (net.Conn, error) {
+			a, b := net.Pipe()
+			go func() {
+				defer b.Close()
+				_, _ = io.Copy(b, b)
+			}()
+			return a, nil
+		},
+	}
+	server := httptest.NewServer(proxy)
+	defer server.Close()
+
+	for _, target := range []string{"gateway.example.com:443", "busbar.example.xn--p1ai:443"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n", target, target, proxy.auth); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		br := bufio.NewReader(conn)
+		res, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+		if err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		if res.StatusCode != http.StatusOK {
+			conn.Close()
+			t.Fatalf("CONNECT %s status = %d, want 200", target, res.StatusCode)
+		}
+		msg := "hello-tunnel\n"
+		if _, err := io.WriteString(conn, msg); err != nil {
+			conn.Close()
+			t.Fatal(err)
+		}
+		got, err := br.ReadString('\n')
+		conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != msg {
+			t.Fatalf("CONNECT %s echoed %q, want %q", target, got, msg)
+		}
 	}
 }
 
