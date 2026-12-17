@@ -1020,7 +1020,7 @@ func TestWorkspaceRedactsHookAndConfigMixedTemplateSecrets(t *testing.T) {
 					ForProvider: namespaced.HookParameters{
 						SettingsSecretRef: &xpv1.LocalSecretKeySelector{
 							LocalSecretReference: xpv1.LocalSecretReference{Name: "hook-settings"},
-							Key:                  "settings",
+							Key:                  settingsAttribute,
 						},
 					},
 				},

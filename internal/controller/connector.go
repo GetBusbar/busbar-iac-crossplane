@@ -241,6 +241,16 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 	return obs, err
 }
 
+func (e *externalClient) clearResolvedCreateUnknown(ctx context.Context, mg xpresource.Managed, obs managed.ExternalObservation) error {
+	if !obs.ResourceExists || meta.GetExternalName(mg) == "" || mg.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
+		return nil
+	}
+	if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
+		return fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
+	}
+	return nil
+}
+
 func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
 	wasAvailable := mg.GetCondition(xpv1.TypeReady).Status == corev1.ConditionTrue
 	obs, err := e.ExternalClient.Observe(ctx, mg)
@@ -248,10 +258,8 @@ func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Manag
 		cleanupOrphanWorkspace(e.store, mg)
 		return obs, err
 	}
-	if obs.ResourceExists && meta.GetExternalName(mg) != "" && mg.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
-		if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
-			return obs, fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
-		}
+	if err := e.clearResolvedCreateUnknown(ctx, mg, obs); err != nil {
+		return obs, err
 	}
 	// Only record the applied-sensitive digest after an Observe that actually ran
 	// a plan (Upjet skips planning when initially marking a resource Available or
