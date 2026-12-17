@@ -184,7 +184,7 @@ func TestInstallExample(t *testing.T) {
 	if err := json.Unmarshal(data, &object); err != nil {
 		t.Fatal(err)
 	}
-	if object.Spec.Package != "ghcr.io/getbusbar/provider-busbar:v0.1.0" {
+	if object.Spec.Package != "ghcr.io/getbusbar/provider-busbar:v0.2.0" {
 		t.Fatal("install example must use the published busbar package")
 	}
 }
