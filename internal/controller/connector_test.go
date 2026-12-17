@@ -349,7 +349,7 @@ func TestVirtualKeyCreateRealExecutorAmbiguity(t *testing.T) {
 	cfg := config.GetProviderNamespaced().Resources[virtualKeyKind]
 	setupFn := func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
 		return terraform.Setup{
-			Version:     "1.5.7",
+			Version:     testTerraformVersion,
 			Requirement: terraform.ProviderRequirement{Source: testProviderSource, Version: "0.1.0"},
 			Configuration: terraform.ProviderConfiguration{
 				"endpoint": "https://busbar.example.com",

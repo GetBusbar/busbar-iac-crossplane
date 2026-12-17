@@ -43,9 +43,10 @@ import (
 )
 
 const (
-	testProviderSource = "getbusbar/busbar"
-	testCredential     = "credential"
-	testMinted         = "minted"
+	testProviderSource   = "getbusbar/busbar"
+	testTerraformVersion = "1.5.7"
+	testCredential       = "credential"
+	testMinted           = "minted"
 )
 
 func TestTerraformLiteralRoundTrip(t *testing.T) {
@@ -75,7 +76,7 @@ func TestConfigWorkspaceStartsWithoutSyntheticResource(t *testing.T) {
 		obj := &cluster.Config{ObjectMeta: metav1.ObjectMeta{Name: "2.config", UID: uuid.NewUUID()}}
 		meta.SetExternalName(obj, identity)
 		t.Cleanup(func() { _ = store.Remove(obj) })
-		setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+		setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 		cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
 		if _, err := store.Workspace(context.Background(), nil, obj, setup, cfg); err != nil {
 			t.Fatal(err)
@@ -401,7 +402,7 @@ func TestReadOrDeleteOnlyAdoptsAndRefreshesWithoutCreationFields(t *testing.T) {
 				t.Cleanup(func() { _ = store.Remove(obj) })
 
 				cfg := config.GetProvider().Resources[kind]
-				setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+				setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 				dir := workspaceDir(obj)
 				path := filepath.Join(dir, stateFilename)
 				prepare := func() {
@@ -613,7 +614,7 @@ func TestPreviouslyPausedHookRefreshesWithManagementPoliciesDisabled(t *testing.
 	cfg := config.GetProvider().Resources[hookKind]
 	upstream := upjet.NewConnector(fake.NewClientBuilder().Build(), workspaceWithExecutor{store, executor},
 		func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
-			return terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}, nil
+			return terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource}}, nil
 		}, cfg)
 	base, err := upstream.Connect(t.Context(), obj)
 	if err != nil {
@@ -821,7 +822,7 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 			defer cancel()
 			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
 			t.Cleanup(func() { _ = store.Remove(obj) })
-			setup := terraform.Setup{Version: "1.5.7", Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
+			setup := terraform.Setup{Version: testTerraformVersion, Requirement: terraform.ProviderRequirement{Source: testProviderSource}}
 			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
 			executor := &exectest.FakeExec{CommandScript: []exectest.FakeCommandAction{
 				func(command string, args ...string) kexec.Cmd {

@@ -119,7 +119,7 @@ func TestSetupClusterScopedProviderConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string]any{keyEndpoint: "https://busbar.test", "token": "admin"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
+	if want := map[string]any{keyEndpoint: "https://busbar.test", keyToken: "admin"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
 		t.Fatalf("configuration = %v; want %v", got.Configuration, want)
 	}
 	if got.ClientMetadata[NamespaceOwned] != "" {
@@ -636,7 +636,7 @@ func TestSetupFilesystemProviderConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := map[string]any{keyEndpoint: "https://busbar-admin.internal:8081", "token": "fs-token"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
+		if want := map[string]any{keyEndpoint: "https://busbar-admin.internal:8081", keyToken: "fs-token"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
 			t.Fatalf("configuration = %v; want %v", got.Configuration, want)
 		}
 		if got.ClientMetadata[NamespaceOwned] != "" {
@@ -661,7 +661,7 @@ func TestSetupFilesystemProviderConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := map[string]any{keyEndpoint: "https://busbar-admin.internal:8081", "token": "fs-token"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
+		if want := map[string]any{keyEndpoint: "https://busbar-admin.internal:8081", keyToken: "fs-token"}; !reflect.DeepEqual(map[string]any(got.Configuration), want) {
 			t.Fatalf("configuration = %v; want %v", got.Configuration, want)
 		}
 		if got.ClientMetadata[NamespaceOwned] != "" {

@@ -71,8 +71,11 @@ var restrictedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fec0::/10"),
 }
 
-// keyEndpoint is the credentials key that names the Busbar API endpoint.
-const keyEndpoint = "endpoint"
+// keyEndpoint and keyToken are credentials keys for the Busbar API endpoint and token.
+const (
+	keyEndpoint = "endpoint"
+	keyToken    = "token"
+)
 
 // TerraformSetupBuilder returns a function that builds Terraform provider setup configuration.
 func TerraformSetupBuilder(version, providerSource, providerVersion string, reader client.Reader, proxy string, managementPoliciesEnabled bool) terraform.SetupFn {
@@ -130,7 +133,7 @@ func parseCredentials(data []byte) (map[string]any, error) {
 		return nil, errors.New(errUnmarshalCredentials)
 	}
 	configuration := map[string]any{}
-	for _, key := range []string{keyEndpoint, "token", "client_cert_pem", "client_key_pem", "ca_cert_pem", "insecure"} {
+	for _, key := range []string{keyEndpoint, keyToken, "client_cert_pem", "client_key_pem", "ca_cert_pem", "insecure"} {
 		raw, ok := creds[key]
 		if !ok || string(raw) == "null" {
 			continue

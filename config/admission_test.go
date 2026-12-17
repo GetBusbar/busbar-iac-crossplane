@@ -160,15 +160,15 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 			mutable   map[string]any
 		}{
 			{
-				name:      "virtualkeys",
-				resource:  "virtualkeys",
+				name:      testVirtualKeys,
+				resource:  testVirtualKeys,
 				original:  map[string]any{testFieldName: "checkout", "allowedPools": []any{"primary"}, "expiresIn": "90d", "issue": testIssueSigV4, "labels": map[string]any{"team": "core"}},
 				immutable: map[string]any{testFieldName: "renamed", "allowedPools": []any{"backup"}, "expiresIn": "30d", "issue": testIssueOther, "labels": map[string]any{"team": "edge"}},
 				mutable:   map[string]any{"group": "engineering", "enabled": false},
 			},
 			{
 				name:      "virtualkeys-expiresAt",
-				resource:  "virtualkeys",
+				resource:  testVirtualKeys,
 				original:  map[string]any{testFieldName: "checkout-expiring", "allowedPools": []any{"primary"}, "expiresAt": float64(1800000000)},
 				immutable: map[string]any{"expiresAt": float64(1900000000)},
 				mutable:   map[string]any{"group": "engineering", "enabled": false},
@@ -209,7 +209,7 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 				}
 
 				spec := map[string]any{"managementPolicies": []any{"*"}, testForProvider: tc.original}
-				if tc.resource == "virtualkeys" {
+				if tc.resource == testVirtualKeys {
 					ref := map[string]any{testFieldName: "connection"}
 					cluster := group == testClusterGroup
 					if cluster {
@@ -357,7 +357,7 @@ func TestProviderConfigAdmissionRejectsInjectedIdentity(t *testing.T) {
 const providerConfigRefField = "providerConfigRef"
 
 func TestNamespacedResourceAdmissionRestrictsProviderConfigKind(t *testing.T) {
-	for _, name := range []string{"configs", "hooks", "virtualkeys"} {
+	for _, name := range []string{"configs", "hooks", testVirtualKeys} {
 		t.Run(name, func(t *testing.T) {
 			props := servedSchema(t, testNamespacedGroup+"_"+name, "v1alpha1")
 			ref := props.Properties["spec"].Properties[providerConfigRefField]
