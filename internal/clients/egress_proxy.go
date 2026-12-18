@@ -20,7 +20,11 @@ import (
 )
 
 // StartEgressProxy starts the authenticated CONNECT proxy for tenant workspaces.
-func StartEgressProxy(ctx context.Context, allowlist string, log logging.Logger) (string, error) {
+func StartEgressProxy(ctx context.Context, allowlist string, logger ...logging.Logger) (string, error) {
+	log := logging.NewNopLogger()
+	if len(logger) > 0 && logger[0] != nil {
+		log = logger[0]
+	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
 	if err != nil {
 		return "", err

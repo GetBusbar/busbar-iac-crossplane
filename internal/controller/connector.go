@@ -176,10 +176,11 @@ type externalClient struct {
 }
 
 // cleanupOrphanWorkspace removes a UID workspace when Connect or Observe fails
-// on a resource that does not yet carry a finalizer and has no create marker,
-// preventing plaintext credentials from leaking on disk if the resource is
-// deleted before its first successful Observe. A workspace for an external name
-// alone is rebuilt from that name on the next Connect.
+// (or an observe-only resource is absent) on a resource that does not yet carry
+// a finalizer and has no create marker, preventing plaintext credentials from
+// leaking on disk if the resource is deleted before its first successful Observe.
+// A workspace for an external name alone is rebuilt from that name on the next
+// Connect.
 func cleanupOrphanWorkspace(store *WorkspaceStore, mg xpresource.Managed) {
 	if store == nil || mg == nil || mg.GetUID() == "" {
 		return
@@ -242,6 +243,16 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 	return obs, err
 }
 
+func (e *externalClient) clearResolvedCreateUnknown(ctx context.Context, mg xpresource.Managed, obs managed.ExternalObservation) error {
+	if !obs.ResourceExists || meta.GetExternalName(mg) == "" || mg.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
+		return nil
+	}
+	if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
+		return fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
+	}
+	return nil
+}
+
 func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
 	// Upjet plans only for resources already marked Available, and reports
 	// up to date without a plan while it marks them or updates their spec.
@@ -251,7 +262,7 @@ func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Manag
 		cleanupOrphanWorkspace(e.store, mg)
 		return obs, err
 	}
-	if err := e.clearCreateOutcomeUnknownIfObserved(ctx, mg, obs); err != nil {
+	if err := e.clearResolvedCreateUnknown(ctx, mg, obs); err != nil {
 		return obs, err
 	}
 	if planned && obs.ResourceExists && obs.ResourceUpToDate && !obs.ResourceLateInitialized {
@@ -260,16 +271,6 @@ func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Manag
 		}
 	}
 	return obs, nil
-}
-
-func (e *externalClient) clearCreateOutcomeUnknownIfObserved(ctx context.Context, mg xpresource.Managed, obs managed.ExternalObservation) error {
-	if !obs.ResourceExists || meta.GetExternalName(mg) == "" || mg.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
-		return nil
-	}
-	if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
-		return fmt.Errorf("clear %s annotation: %w", createOutcomeUnknownAnnotation, err)
-	}
-	return nil
 }
 
 func (e *externalClient) observeDeletion(ctx context.Context, tr resource.Terraformed) (managed.ExternalObservation, error) {
@@ -787,7 +788,7 @@ func (e *externalClient) patchAnnotationsWithRetry(ctx context.Context, mg xpres
 // resourceVersion of mg, whose spec may be stale, so a later full Update of mg
 // conflicts instead of reverting concurrent edits.
 func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, base, mg xpresource.Managed, annotations map[string]string) error {
-	patchFrom := func(from xpresource.Managed, current bool) error {
+	patchFrom := func(from xpresource.Managed, advanceVersion bool) error {
 		if e.kube != nil {
 			updated := from.DeepCopyObject().(xpresource.Managed)
 			meta.AddAnnotations(updated, annotations)
@@ -795,7 +796,7 @@ func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, 
 			if err := e.kube.Patch(ctx, updated, patch); err != nil {
 				return err
 			}
-			if current {
+			if advanceVersion {
 				mg.SetResourceVersion(updated.GetResourceVersion())
 			}
 		}
@@ -813,6 +814,9 @@ func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, 
 	if getErr := e.kube.Get(ctx, client.ObjectKeyFromObject(mg), fresh); getErr != nil {
 		return getErr
 	}
+	// Do not advance mg's resourceVersion after patching a fresher copy: keeping
+	// the stale version ensures the runtime's next full-object Update conflicts,
+	// re-reads, and merges instead of silently overwriting concurrent spec edits.
 	return patchFrom(fresh, false)
 }
 
@@ -821,14 +825,14 @@ func (e *externalClient) deleteAnnotationsWithRetry(ctx context.Context, mg xpre
 		meta.RemoveAnnotations(mg, keys...)
 		return nil
 	}
-	patchOnce := func(base xpresource.Managed, current bool) error {
+	patchOnce := func(base xpresource.Managed, advanceVersion bool) error {
 		updated := base.DeepCopyObject().(xpresource.Managed)
 		meta.RemoveAnnotations(updated, keys...)
 		patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
 		if err := e.kube.Patch(ctx, updated, patch); err != nil {
 			return err
 		}
-		if current {
+		if advanceVersion {
 			mg.SetResourceVersion(updated.GetResourceVersion())
 		}
 		meta.RemoveAnnotations(mg, keys...)

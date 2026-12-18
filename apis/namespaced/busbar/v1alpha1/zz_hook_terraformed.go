@@ -103,7 +103,7 @@ func (tr *Hook) GetInitParameters() (map[string]any, error) {
 	if tr.Spec.InitProvider.Phase != nil && len(tr.Spec.InitProvider.Phase) == 0 {
 		base["phase"] = []any{}
 	}
-	// Init values are defaults; explicit forProvider lists win in every merge path.
+	// Init values are defaults; explicit forProvider collections win in every merge path.
 	if tr.Spec.ForProvider.Phase != nil {
 		delete(base, "phase")
 	}

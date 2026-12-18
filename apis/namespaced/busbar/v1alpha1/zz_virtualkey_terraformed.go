@@ -38,6 +38,10 @@ func (tr *VirtualKey) GetObservation() (map[string]any, error) {
 	if tr.Status.AtProvider.AllowedPools != nil && len(tr.Status.AtProvider.AllowedPools) == 0 {
 		base["allowed_pools"] = []any{}
 	}
+	// Preserve explicitly configured label maps, including an explicit empty map.
+	if tr.Status.AtProvider.Labels != nil && len(tr.Status.AtProvider.Labels) == 0 {
+		base["labels"] = map[string]any{}
+	}
 	return base, nil
 }
 
@@ -77,6 +81,10 @@ func (tr *VirtualKey) GetParameters() (map[string]any, error) {
 	if tr.Spec.ForProvider.AllowedPools != nil && len(tr.Spec.ForProvider.AllowedPools) == 0 {
 		base["allowed_pools"] = []any{}
 	}
+	// Preserve explicitly configured label maps, including an explicit empty map.
+	if tr.Spec.ForProvider.Labels != nil && len(tr.Spec.ForProvider.Labels) == 0 {
+		base["labels"] = map[string]any{}
+	}
 	return base, nil
 }
 
@@ -108,9 +116,17 @@ func (tr *VirtualKey) GetInitParameters() (map[string]any, error) {
 	if tr.Spec.InitProvider.AllowedPools != nil && len(tr.Spec.InitProvider.AllowedPools) == 0 {
 		base["allowed_pools"] = []any{}
 	}
-	// Init values are defaults; explicit forProvider lists win in every merge path.
+	// Init values are defaults; explicit forProvider collections win in every merge path.
 	if tr.Spec.ForProvider.AllowedPools != nil {
 		delete(base, "allowed_pools")
+	}
+	// Preserve explicitly configured label maps, including an explicit empty map.
+	if tr.Spec.InitProvider.Labels != nil && len(tr.Spec.InitProvider.Labels) == 0 {
+		base["labels"] = map[string]any{}
+	}
+	// Init values are defaults; explicit forProvider collections win in every merge path.
+	if tr.Spec.ForProvider.Labels != nil {
+		delete(base, "labels")
 	}
 	return base, nil
 }

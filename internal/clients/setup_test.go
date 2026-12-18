@@ -567,6 +567,21 @@ func TestSetupNamespacedProviderConfigRestrictsSSRFEndpoints(t *testing.T) {
 		}
 	})
 
+	t.Run("proxy dialer accepts public IPv4 and IPv6 addresses", func(t *testing.T) {
+		for _, target := range []string{
+			"8.8.8.8:443",
+			"[2606:4700:4700::1111]:443",
+			"100.63.255.254:443",
+			"100.128.0.1:443",
+			"192.0.1.1:443",
+			"192.0.3.1:443",
+		} {
+			if err := validateDialAddress("tcp", target, nil); err != nil {
+				t.Fatalf("validateDialAddress(%q) = %v; want nil", target, err)
+			}
+		}
+	})
+
 	t.Run("proxy dialer rejects non-loopback restricted prefixes", func(t *testing.T) {
 		dialer := newProxyDialer()
 		for _, target := range []string{
@@ -815,6 +830,66 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 			t.Fatalf("cluster RunTerraformInit stripped BUSBAR_ADMIN_TOKEN: %s", out)
 		}
 	})
+
+	t.Run("TerraformExecutor kills process group on cancel and records ContextErr", func(t *testing.T) {
+		cancelBin := t.TempDir()
+		cancelWork := t.TempDir()
+		pidFile := filepath.Join(cancelWork, "child.pid")
+		pidTmp := filepath.Join(cancelWork, "child.pid.tmp")
+		stubPath := filepath.Join(cancelBin, "terraform")
+		script := fmt.Sprintf("#!/bin/sh\nsleep 30 &\necho $! > %q && mv %q %q\nwait\n", pidTmp, pidTmp, pidFile)
+		if err := os.WriteFile(stubPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", cancelBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		cmd := TerraformExecutor("").CommandContext(ctx, "terraform", "apply")
+		cmd.SetDir(cancelWork)
+		done := make(chan error, 1)
+		go func() {
+			_, err := cmd.CombinedOutput()
+			done <- err
+		}()
+		waitDeadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(pidFile); err == nil {
+				break
+			}
+			if time.Now().After(waitDeadline) {
+				cancel()
+				<-done
+				t.Fatal("timed out waiting for stub terraform child pid file")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("expected error from canceled terraform")
+		}
+		info, ok := TakeTerraformExit(cancelWork)
+		if !ok || info.ContextErr == nil {
+			t.Fatalf("TakeTerraformExit = (%+v, %t); want non-nil ContextErr", info, ok)
+		}
+		pidBytes, err := os.ReadFile(pidFile)
+		if err != nil {
+			t.Fatalf("expected stub child pid file: %v", err)
+		}
+		var childPID int
+		if _, err := fmt.Sscanf(strings.TrimSpace(string(pidBytes)), "%d", &childPID); err != nil || childPID <= 0 {
+			t.Fatalf("invalid child pid %q: %v", string(pidBytes), err)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if err := syscall.Kill(childPID, 0); errors.Is(err, syscall.ESRCH) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("spawned child process %d survived process-group cancellation", childPID)
+	})
 }
 
 func TestValidateDialAddressAcceptsPublicAddresses(t *testing.T) {
@@ -837,8 +912,10 @@ func TestValidateDialAddressAcceptsPublicAddresses(t *testing.T) {
 
 func TestTerraformExecutorDeadlineKillsProcessGroup(t *testing.T) {
 	binDir := t.TempDir()
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	script := fmt.Sprintf("#!/bin/sh\nsleep 60 &\nprintf '%%s' \"$!\" > %q\nwait\n", pidFile)
+	pidDir := t.TempDir()
+	pidFile := filepath.Join(pidDir, "child.pid")
+	pidTmp := filepath.Join(pidDir, "child.pid.tmp")
+	script := fmt.Sprintf("#!/bin/sh\nsleep 60 &\nprintf '%%s' \"$!\" > %q && mv %q %q\nwait\n", pidTmp, pidTmp, pidFile)
 	if err := os.WriteFile(filepath.Join(binDir, "terraform"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +923,7 @@ func TestTerraformExecutorDeadlineKillsProcessGroup(t *testing.T) {
 	workDir := t.TempDir()
 	t.Cleanup(func() { ClearTerraformExit(workDir) })
 
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	cmd := TerraformExecutor("").CommandContext(ctx, "terraform", "apply", "-json")
 	cmd.SetDir(workDir)

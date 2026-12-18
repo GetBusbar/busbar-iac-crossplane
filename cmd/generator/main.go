@@ -123,11 +123,13 @@ func generatedResourceReplacements(scope string) []replacement {
 		new := "var next " + setter.typ + "\nif err := json.TFParser.Unmarshal(p, &next); err != nil {\n\treturn err\n}\n" + setter.target + " = next\nreturn nil"
 		replacements = append(replacements, replacement{"zz_virtualkey_terraformed.go", normalize(old), normalize(new), 1})
 	}
-	replacements = append(replacements, listReplacements("virtualkey", "AllowedPools", "allowedPools", "allowed_pools", "Preserve explicitly configured pool lists, including an explicit empty list.", "")...)
-	// Keep an explicit empty labels map through full-object updates, which the
-	// CEL immutability rule compares by presence.
-	replacements = append(replacements, replacement{"zz_virtualkey_types.go", `json:"labels,omitempty"`, `json:"labels,omitzero"`, 3})
-	replacements = append(replacements, listReplacements("hook", "Phase", "phase", "phase", "Preserve explicitly configured stages, including the empty all-stages list.", "SettingsSecretRef")...)
+	replacements = append(replacements, collectionReplacements("virtualkey", []collectionField{
+		{"AllowedPools", "allowedPools", "allowed_pools", "[]any{}", "Preserve explicitly configured pool lists, including an explicit empty list."},
+		{"Labels", "labels", "labels", "map[string]any{}", "Preserve explicitly configured label maps, including an explicit empty map."},
+	}, "")...)
+	replacements = append(replacements, collectionReplacements("hook", []collectionField{
+		{"Phase", "phase", "phase", "[]any{}", "Preserve explicitly configured stages, including the empty all-stages list."},
+	}, "SettingsSecretRef")...)
 	replacements = append(replacements, mergedParametersReplacements()...)
 	replacements = append(replacements, lifecycleReplacements(scope)...)
 	if scope == scopeNamespaced {
@@ -266,13 +268,18 @@ func normalize(body string) string {
 	return strings.TrimSuffix(formatted[start:], "}\n")
 }
 
-// listReplacements preserves nil versus empty lists in both serialization
+type collectionField struct {
+	goField, jsonField, tfField, emptyLiteral, comment string
+}
+
+// collectionReplacements preserves nil versus empty lists/maps in both serialization
 // formats. Init conversion returns effective defaults for every Upjet merge path.
 // Sensitive presence markers share the same conversion rewrite to avoid overlap.
-func listReplacements(kind, goField, jsonField, tfField, comment, secretRef string) []replacement {
-	// One types rewrite and one conversion rewrite for each of the three fields below.
-	replacements := make([]replacement, 0, 4)
-	replacements = append(replacements, replacement{"zz_" + kind + "_types.go", `json:"` + jsonField + `,omitempty"`, `json:"` + jsonField + `,omitzero"`, 3})
+func collectionReplacements(kind string, fields []collectionField, secretRef string) []replacement {
+	replacements := make([]replacement, 0, len(fields)+3)
+	for _, f := range fields {
+		replacements = append(replacements, replacement{"zz_" + kind + "_types.go", `json:"` + f.jsonField + `,omitempty"`, `json:"` + f.jsonField + `,omitzero"`, 3})
+	}
 	for _, field := range []struct{ source, variable string }{
 		{"Spec.ForProvider", "p"}, {"Spec.InitProvider", "p"}, {"Status.AtProvider", "o"},
 	} {
@@ -289,17 +296,20 @@ func listReplacements(kind, goField, jsonField, tfField, comment, secretRef stri
  base := map[string]any{}
  if err := json.TFParser.Unmarshal(` + field.variable + `, &base); err != nil {
   return nil, err
- }
- // ` + comment + `
- if tr.` + field.source + `.` + goField + ` != nil && len(tr.` + field.source + `.` + goField + `) == 0 {
-  base["` + tfField + `"] = []any{}
  }`
-		if field.source == "Spec.InitProvider" {
+		for _, f := range fields {
 			new += `
- // Init values are defaults; explicit forProvider lists win in every merge path.
- if tr.Spec.ForProvider.` + goField + ` != nil {
-  delete(base, "` + tfField + `")
+ // ` + f.comment + `
+ if tr.` + field.source + `.` + f.goField + ` != nil && len(tr.` + field.source + `.` + f.goField + `) == 0 {
+  base["` + f.tfField + `"] = ` + f.emptyLiteral + `
  }`
+			if field.source == "Spec.InitProvider" {
+				new += `
+ // Init values are defaults; explicit forProvider collections win in every merge path.
+ if tr.Spec.ForProvider.` + f.goField + ` != nil {
+  delete(base, "` + f.tfField + `")
+ }`
+			}
 		}
 		if secretRef != "" && strings.HasPrefix(field.source, "Spec.") {
 			new += `
