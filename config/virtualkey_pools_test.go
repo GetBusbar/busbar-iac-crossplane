@@ -3,7 +3,11 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+
+	schemacel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	cluster "github.com/GetBusbar/busbar-iac-crossplane/apis/cluster/busbar/v1alpha1"
 	namespaced "github.com/GetBusbar/busbar-iac-crossplane/apis/namespaced/busbar/v1alpha1"
@@ -175,6 +179,55 @@ func TestVirtualKeyPoolsLateInitializePreservesExplicitEmpty(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertPoolValue(t, values, "allowed_pools", `[]`)
+		})
+	}
+}
+
+// A full-object update, such as adding a finalizer, must re-send an explicit
+// empty labels map or the CEL immutability rule rejects the update.
+func TestVirtualKeyEmptyLabelsSurviveFullUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		scope, group string
+		key          any
+	}{
+		{testScopeCluster, testClusterGroup, &cluster.VirtualKey{}},
+		{testScopeNamespaced, testNamespacedGroup, &namespaced.VirtualKey{}},
+	} {
+		t.Run(tc.scope, func(t *testing.T) {
+			const stored = `{"spec":{"managementPolicies":["*"],"writeConnectionSecretToRef":{"name":"connection","namespace":"default"},` +
+				`"forProvider":{"name":"checkout","labels":{}},"initProvider":{"labels":{}}}}`
+			if err := json.Unmarshal([]byte(stored), tc.key); err != nil {
+				t.Fatal(err)
+			}
+			sent, err := json.Marshal(tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var oldObj, newObj map[string]any
+			if err := json.Unmarshal([]byte(stored), &oldObj); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(sent, &newObj); err != nil {
+				t.Fatal(err)
+			}
+			spec, _ := newObj[testFieldSpec].(map[string]any)
+			for _, branch := range []string{testForProvider, testInitProvider} {
+				params, _ := spec[branch].(map[string]any)
+				if labels, ok := params["labels"].(map[string]any); !ok || len(labels) != 0 {
+					t.Fatalf("%s.labels = %#v after round trip; want an explicit empty map", branch, params["labels"])
+				}
+			}
+			structural := structuralSchema(t, servedSchema(t, tc.group+"_virtualkeys", "v1alpha1"))
+			validator := schemacel.NewValidator(structural, true, 1_000_000)
+			if validator == nil {
+				t.Fatal("packaged CRD has no CEL validator")
+			}
+			errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, map[string]any{testFieldSpec: spec}, map[string]any{testFieldSpec: oldObj[testFieldSpec]}, 1_000_000)
+			for _, err := range errs {
+				if strings.Contains(err.Detail, "labels") {
+					t.Fatalf("full update rejected: %v", errs)
+				}
+			}
 		})
 	}
 }

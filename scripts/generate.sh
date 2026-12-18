@@ -59,8 +59,8 @@ for output in "${outputs[@]}"; do
 done
 for output in "${outputs[@]}"; do
     if [ -e "$root/$output" ]; then
-        mv "$root/$output" "$backup/$output"
         backed_up+=("$output")
+        mv "$root/$output" "$backup/$output"
     else
         absent+=("$output")
     fi

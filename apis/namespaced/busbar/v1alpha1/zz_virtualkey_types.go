@@ -47,7 +47,7 @@ type VirtualKeyInitParameters struct {
 	// time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
 	// Mint-time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
 	// +mapType=granular
-	Labels map[string]*string `json:"labels,omitempty" tf:"labels,omitempty"`
+	Labels map[string]*string `json:"labels,omitzero" tf:"labels,omitempty"`
 
 	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
@@ -94,7 +94,7 @@ type VirtualKeyObservation struct {
 	// time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
 	// Mint-time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
 	// +mapType=granular
-	Labels map[string]*string `json:"labels,omitempty" tf:"labels,omitempty"`
+	Labels map[string]*string `json:"labels,omitzero" tf:"labels,omitempty"`
 
 	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.
@@ -146,7 +146,7 @@ type VirtualKeyParameters struct {
 	// Mint-time labels echoed onto the key's metric series. Immutable; replace the managed resource to change them.
 	// +kubebuilder:validation:Optional
 	// +mapType=granular
-	Labels map[string]*string `json:"labels,omitempty" tf:"labels,omitempty"`
+	Labels map[string]*string `json:"labels,omitzero" tf:"labels,omitempty"`
 
 	// readable label (<= 256 chars). Immutable; replace the managed resource to change it.
 	// Human-readable label (<= 256 chars). Immutable; replace the managed resource to change it.

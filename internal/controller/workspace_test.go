@@ -121,6 +121,7 @@ const (
 	testTeamNamespace  = "team"
 	testTeamANamespace = "team-a"
 	testAdminToken     = "fixture-admin-token"
+	testConnectionName = "connection"
 )
 
 func fixtureState(attrs string) *tfjson.StateV4 {
@@ -265,8 +266,8 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 	if _, err := external.Create(ctx, localKey); err == nil {
 		t.Fatal("namespaced VirtualKey allowed to mint without a destination")
 	}
-	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: "connection", Namespace: testTeamNamespace})
-	localKey.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+	clusterKey.SetWriteConnectionSecretToReference(&xpv1.SecretReference{Name: testConnectionName, Namespace: testTeamNamespace})
+	localKey.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: testConnectionName})
 	if err := requireConnectionSecret(clusterKey); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestVirtualKeyRequiresConnectionSecretBeforeCreate(t *testing.T) {
 }
 
 func TestVirtualKeyReservesConnectionSecretBeforeMint(t *testing.T) {
-	const name = "connection"
+	const name = testConnectionName
 	const namespace = "team"
 
 	scheme := runtime.NewScheme()
@@ -784,7 +785,7 @@ func TestVirtualKeyPublishesOrRevokesAfterCancellation(t *testing.T) {
 				t.Fatal(err)
 			}
 			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "app", UID: uuid.NewUUID()}}
-			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "connection"})
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: testConnectionName})
 			secretAttempts := 0
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
 				Patch: func(ctx context.Context, c client.WithWatch, target client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -1603,5 +1604,37 @@ func TestStrictSecretClientRejectsMissingSecretOrKey(t *testing.T) {
 	cfg := config.GetProvider().Resources[hookKind]
 	if _, err := store.prepare(t.Context(), nopSecretClient{}, hook, fixtureSetup(), cfg); err == nil || !strings.Contains(err.Error(), "missing key") {
 		t.Fatalf("prepare with missing key = %v; want explicit missing-key error", err)
+	}
+}
+
+func TestWorkspaceRedactsRawSensitiveInputs(t *testing.T) {
+	ref := xpv1.SecretReference{Name: "sensitive-input", Namespace: "redaction-team"}
+	const inputKey = "value"
+	const raw = `{"a":"$${x}","b":"${y}","c":"%{z}"}`
+	configObj := &cluster.Config{}
+	configObj.Spec.ForProvider.DocumentSecretRef = &xpv1.SecretKeySelector{SecretReference: ref, Key: inputKey}
+	hookObj := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace}}
+	hookObj.Spec.ForProvider.SettingsSecretRef = &xpv1.LocalSecretKeySelector{
+		LocalSecretReference: xpv1.LocalSecretReference{Name: ref.Name}, Key: inputKey,
+	}
+	for _, obj := range []resource.Terraformed{configObj, hookObj} {
+		t.Run(obj.GetTerraformResourceType(), func(t *testing.T) {
+			obj.SetName("redaction")
+			obj.SetUID(uuid.NewUUID())
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			secrets := workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(raw)}}
+			cfg := config.GetProvider().Resources[obj.GetTerraformResourceType()]
+			_, extra, err := store.prepareWithSecrets(t.Context(), secrets, obj, fixtureSetup(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filter := terraformOutputFilter(fixtureSetup(), extra...)
+			for _, leaked := range []string{raw, clients.EscapeTerraformTemplate(raw)} {
+				if got := filter("Error: " + leaked); strings.Contains(got, leaked) {
+					t.Fatalf("filter left the sensitive input in %q", got)
+				}
+			}
+		})
 	}
 }

@@ -191,9 +191,9 @@ func TestPackagedLifecycleAdmission(t *testing.T) {
 					t.Helper()
 					var oldObj any
 					if oldSpec != nil {
-						oldObj = map[string]any{"spec": oldSpec}
+						oldObj = map[string]any{testFieldSpec: oldSpec}
 					}
-					errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, map[string]any{"spec": newSpec}, oldObj, 1_000_000)
+					errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, map[string]any{testFieldSpec: newSpec}, oldObj, 1_000_000)
 					if want == "" {
 						if len(errs) != 0 {
 							t.Fatalf("valid object rejected: %v", errs)
