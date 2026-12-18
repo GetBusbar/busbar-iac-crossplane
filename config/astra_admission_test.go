@@ -46,9 +46,9 @@ func TestPackagedVirtualKeyRejectsConflictingExpiry(t *testing.T) {
 			}
 
 			for _, tc := range []struct {
-				name                       string
+				name                         string
 				forAt, forIn, initAt, initIn string
-				allow                      bool
+				allow                        bool
 			}{
 				{"only expiresAt", "2027-01-01T00:00:00Z", "", "", "", true},
 				{"only expiresIn", "", "1h", "", "", true},
@@ -121,9 +121,9 @@ func TestPackagedHookAdmissionAndEnums(t *testing.T) {
 			}
 
 			for _, tc := range []struct {
-				name                                   string
+				name                                     string
 				forKind, forPrompt, initKind, initPrompt string
-				allow                                  bool
+				allow                                    bool
 			}{
 				{"tap with ro allowed", "tap", "ro", "", "", true},
 				{"gate with rw allowed", "gate", "rw", "", "", true},
