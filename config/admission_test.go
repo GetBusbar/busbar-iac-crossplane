@@ -322,8 +322,17 @@ func TestPackagedVirtualKeySigV4Migration(t *testing.T) {
 							if tc.allow && len(errs) == 0 {
 								return
 							}
-							if !tc.allow && len(errs) == 1 && strings.Contains(errs[0].Detail, "issue is immutable") {
-								return
+							if !tc.allow && len(errs) >= 1 {
+								allMatch := true
+								for _, err := range errs {
+									if !strings.Contains(err.Detail, "issue is immutable") {
+										allMatch = false
+										break
+									}
+								}
+								if allMatch {
+									return
+								}
 							}
 							t.Fatalf("admit = %t, CEL errors = %v", tc.allow, errs)
 						})

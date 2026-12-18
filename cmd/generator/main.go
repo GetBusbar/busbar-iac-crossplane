@@ -208,7 +208,7 @@ func fixGeneratedWiring(root string) error {
 	for _, scope := range []string{scopeCluster, scopeNamespaced} {
 		for _, kind := range []string{"config", "hook", "virtualkey"} {
 			dir := filepath.Join(root, "internal", "controller", scope, "busbar", kind)
-			if err := fixGeneratedScope(dir, controllerReplacements()); err != nil {
+			if err := fixGeneratedScope(dir, append(controllerReplacements(), gatedControllerReplacements(kind)...)); err != nil {
 				return err
 			}
 			if scope == scopeNamespaced && kind == "hook" {

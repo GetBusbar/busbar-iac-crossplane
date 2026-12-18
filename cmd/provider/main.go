@@ -229,9 +229,12 @@ func startProvider(ctx context.Context, mgr manager.Manager, registry prometheus
 
 	proxyCtx, stopProxy := newProxyContext(ctx)
 	defer stopProxy()
-	proxy, err := clients.StartEgressProxy(proxyCtx, os.Getenv(clients.AllowedEndpointHostsEnv), log.WithValues("component", "egress-proxy"))
+	proxy, waitProxy, err := clients.StartManagedEgressProxy(proxyCtx, os.Getenv(clients.AllowedEndpointHostsEnv), log.WithValues("component", "egress-proxy"))
 	if err != nil {
 		return errors.Wrap(err, "Cannot start namespaced egress proxy")
+	}
+	if err := mgr.Add(manager.RunnableFunc(waitProxy)); err != nil {
+		return errors.Wrap(err, "Cannot supervise namespaced egress proxy")
 	}
 	setupFn := clients.TerraformSetupBuilder(options.terraformVersion, options.providerSource, options.providerVersion, mgr.GetAPIReader(), proxy, options.enableManagementPolicies)
 	newOptions := func(provider *ujconfig.Provider) tjcontroller.Options {

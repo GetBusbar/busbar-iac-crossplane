@@ -88,15 +88,12 @@ func usageWatch(kind string, scoped bool) handler.EventHandler {
 // SetupGated adds a controller that reconciles ProviderConfigs and ClusterProviderConfigs
 // by accounting for their current usage.
 func SetupGated(mgr ctrl.Manager, o controller.Options) error {
-	o.Gate.Register(func() {
-		if err := setupCluster(mgr, o); err != nil {
-			mgr.GetLogger().Error(err, "unable to setup reconciler", "gvk", v1beta1.ClusterProviderConfigGroupVersionKind.String())
-		}
-	}, v1beta1.ClusterProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind)
-	o.Gate.Register(func() {
-		if err := setupNamespaced(mgr, o); err != nil {
-			mgr.GetLogger().Error(err, "unable to setup reconciler", "gvk", v1beta1.ProviderConfigGroupVersionKind.String())
-		}
-	}, v1beta1.ProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind)
-	return nil
+	if err := busbarcontroller.RegisterGatedSetup(mgr, o.Logger, o.Gate, func() error {
+		return setupCluster(mgr, o)
+	}, "unable to setup reconciler", v1beta1.ClusterProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind); err != nil {
+		return err
+	}
+	return busbarcontroller.RegisterGatedSetup(mgr, o.Logger, o.Gate, func() error {
+		return setupNamespaced(mgr, o)
+	}, "unable to setup reconciler", v1beta1.ProviderConfigGroupVersionKind, v1beta1.ProviderConfigUsageGroupVersionKind)
 }

@@ -77,6 +77,9 @@ spec:
                     description: |-
                       and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
                       Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+                    enum:
+                    - tap
+                    - gate
                     type: string
                   module:
                     description: |-
@@ -109,6 +112,10 @@ spec:
                     description: |-
                       content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                       Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+                    enum:
+                    - no
+                    - ro
+                    - rw
                     type: string
                   settingsSecretRef:
                     description: |-
@@ -138,6 +145,9 @@ spec:
                     description: |-
                       identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                       Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+                    enum:
+                    - no
+                    - ro
                     type: string
                   webhook:
                     description: |-
@@ -185,6 +195,9 @@ spec:
                     description: |-
                       and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
                       Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+                    enum:
+                    - tap
+                    - gate
                     type: string
                   module:
                     description: |-
@@ -217,6 +230,10 @@ spec:
                     description: |-
                       content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                       Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+                    enum:
+                    - no
+                    - ro
+                    - rw
                     type: string
                   settingsSecretRef:
                     description: |-
@@ -246,6 +263,9 @@ spec:
                     description: |-
                       identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                       Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+                    enum:
+                    - no
+                    - ro
                     type: string
                   webhook:
                     description: |-
@@ -336,6 +356,12 @@ spec:
               rule: '!(''*'' in self.managementPolicies || ''Create'' in self.managementPolicies
                 || ''Update'' in self.managementPolicies) || has(self.forProvider.module)
                 || (has(self.initProvider) && has(self.initProvider.module))'
+            - message: tap hooks cannot use prompt rw.
+              rule: '!((has(self.forProvider.kind) ? self.forProvider.kind == ''tap''
+                : (has(self.initProvider) && has(self.initProvider.kind) && self.initProvider.kind
+                == ''tap'')) && (has(self.forProvider.prompt) ? self.forProvider.prompt
+                == ''rw'' : (has(self.initProvider) && has(self.initProvider.prompt)
+                && self.initProvider.prompt == ''rw'')))'
             - message: Initial immutable fields cannot be added or removed. Replace
                 the managed resource to change them.
               rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider)
@@ -363,6 +389,9 @@ spec:
                     description: |-
                       and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
                       Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+                    enum:
+                    - tap
+                    - gate
                     type: string
                   module:
                     description: |-
@@ -395,6 +424,10 @@ spec:
                     description: |-
                       content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                       Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+                    enum:
+                    - no
+                    - ro
+                    - rw
                     type: string
                   socket:
                     description: |-
@@ -410,6 +443,9 @@ spec:
                     description: |-
                       identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                       Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+                    enum:
+                    - no
+                    - ro
                     type: string
                   webhook:
                     description: |-

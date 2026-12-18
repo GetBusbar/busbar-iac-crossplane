@@ -217,7 +217,7 @@ func TestRevokeUnpublishedKeyReportsGuardRestoreSeparately(t *testing.T) {
 			return managed.ExternalDelete{}, nil
 		},
 	}}
-	err := external.revokeUnpublishedKey(t.Context(), obj, "persist VirtualKey connection Secret", persistErr, nil)
+	err := external.revokeUnpublishedKey(t.Context(), obj, "persist VirtualKey connection Secret", persistErr, nil, nil)
 	if !revoked || !errors.Is(err, persistErr) {
 		t.Fatalf("revokeUnpublishedKey = %v (revoked=%t)", err, revoked)
 	}

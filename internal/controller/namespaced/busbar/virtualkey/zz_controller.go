@@ -27,12 +27,9 @@ import (
 
 // SetupGated adds a controller that reconciles VirtualKey managed resources.
 func SetupGated(mgr ctrl.Manager, o tjcontroller.Options) error {
-	o.Options.Gate.Register(func() {
-		if err := Setup(mgr, o); err != nil {
-			mgr.GetLogger().Error(err, "unable to setup reconciler", "gvk", v1alpha1.VirtualKey_GroupVersionKind.String())
-		}
-	}, v1alpha1.VirtualKey_GroupVersionKind)
-	return nil
+	return busbarcontroller.RegisterGatedSetup(mgr, o.Logger, o.Options.Gate, func() error {
+		return Setup(mgr, o)
+	}, "unable to setup reconciler", v1alpha1.VirtualKey_GroupVersionKind)
 }
 
 // Setup adds a controller that reconciles VirtualKey managed resources.
