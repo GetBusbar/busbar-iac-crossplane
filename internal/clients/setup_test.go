@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -736,8 +737,8 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 		"BUSBAR_CLIENT_KEY_PEM=key",
 		"BUSBAR_CA_CERT_PEM=ca",
 		"BUSBAR_INSECURE=true",
-		"BUSBAR_ALLOWED_ENDPOINT_HOSTS=gateway.example.com",
-		"BUSBAR_FUTURE_SECRET=ambient-future-secret",
+		"BUSBAR_ALLOWED_ENDPOINT_HOSTS=busbar-admin.internal",
+		"BUSBAR_FUTURE_SECRET=future",
 		"HTTP_PROXY=http://ambient-proxy",
 		"HTTPS_PROXY=http://ambient-proxy",
 		"NO_PROXY=*",
@@ -802,6 +803,8 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 	t.Run("RunTerraformInit tenant isolates env and cluster preserves env", func(t *testing.T) {
 		t.Setenv("BUSBAR_ADMIN_TOKEN", "ambient-secret")
 		t.Setenv("BUSBAR_ENDPOINT", "https://busbar-admin.internal:8081")
+		t.Setenv("BUSBAR_ALLOWED_ENDPOINT_HOSTS", "busbar-admin.internal")
+		t.Setenv("BUSBAR_FUTURE_SECRET", "future")
 		t.Setenv("NO_PROXY", "*")
 		t.Setenv("ALL_PROXY", "socks5://ambient")
 		t.Setenv("TF_REATTACH_PROVIDERS", "ambient-reattach")
@@ -828,23 +831,42 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("TerraformExecutor kills process group on deadline and records ContextErr", func(t *testing.T) {
+	t.Run("TerraformExecutor kills process group on cancel and records ContextErr", func(t *testing.T) {
 		cancelBin := t.TempDir()
 		cancelWork := t.TempDir()
 		pidFile := filepath.Join(cancelWork, "child.pid")
+		pidTmp := filepath.Join(cancelWork, "child.pid.tmp")
 		stubPath := filepath.Join(cancelBin, "terraform")
-		script := fmt.Sprintf("#!/bin/sh\nsleep 30 &\necho $! > %q\nwait\n", pidFile)
+		script := fmt.Sprintf("#!/bin/sh\nsleep 30 &\necho $! > %q && mv %q %q\nwait\n", pidTmp, pidTmp, pidFile)
 		if err := os.WriteFile(stubPath, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", cancelBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
 		cmd := TerraformExecutor("").CommandContext(ctx, "terraform", "apply")
 		cmd.SetDir(cancelWork)
-		if _, err := cmd.CombinedOutput(); err == nil {
-			t.Fatal("expected deadline error from canceled terraform")
+		done := make(chan error, 1)
+		go func() {
+			_, err := cmd.CombinedOutput()
+			done <- err
+		}()
+		waitDeadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(pidFile); err == nil {
+				break
+			}
+			if time.Now().After(waitDeadline) {
+				cancel()
+				<-done
+				t.Fatal("timed out waiting for stub terraform child pid file")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("expected error from canceled terraform")
 		}
 		info, ok := TakeTerraformExit(cancelWork)
 		if !ok || info.ContextErr == nil {
@@ -868,4 +890,65 @@ func TestTerraformExecutorAndInitEnvironmentIsolation(t *testing.T) {
 		_ = syscall.Kill(childPID, syscall.SIGKILL)
 		t.Fatalf("spawned child process %d survived process-group cancellation", childPID)
 	})
+}
+
+func TestValidateDialAddressAcceptsPublicAddresses(t *testing.T) {
+	for _, target := range []string{
+		"8.8.8.8:443",
+		"[2606:4700:4700::1111]:443",
+		"100.128.0.1:443",     // just above 100.64.0.0/10
+		"192.0.1.1:443",       // between 192.0.0.0/24 and 192.0.2.0/24
+		"198.20.0.1:443",      // just above 198.18.0.0/15
+		"203.0.114.1:443",     // just above 203.0.113.0/24
+		"223.255.255.254:443", // just below 240.0.0.0/4
+		"[2001:db9::1]:443",   // just above 2001:db8::/32
+		"[2003::1]:443",       // just above 2002::/16
+	} {
+		if err := validateDialAddress("tcp", target, nil); err != nil {
+			t.Errorf("validateDialAddress(%q) = %v; want a public address to be accepted", target, err)
+		}
+	}
+}
+
+func TestTerraformExecutorDeadlineKillsProcessGroup(t *testing.T) {
+	binDir := t.TempDir()
+	pidDir := t.TempDir()
+	pidFile := filepath.Join(pidDir, "child.pid")
+	pidTmp := filepath.Join(pidDir, "child.pid.tmp")
+	script := fmt.Sprintf("#!/bin/sh\nsleep 60 &\nprintf '%%s' \"$!\" > %q && mv %q %q\nwait\n", pidTmp, pidTmp, pidFile)
+	if err := os.WriteFile(filepath.Join(binDir, "terraform"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workDir := t.TempDir()
+	t.Cleanup(func() { ClearTerraformExit(workDir) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	cmd := TerraformExecutor("").CommandContext(ctx, "terraform", "apply", "-json")
+	cmd.SetDir(workDir)
+	if _, err := cmd.CombinedOutput(); err == nil {
+		t.Fatal("terraform outlived its deadline")
+	}
+	exit, ok := TakeTerraformExit(workDir)
+	if !ok || !exit.Started || !errors.Is(exit.ContextErr, context.DeadlineExceeded) {
+		t.Fatalf("recorded exit = (%+v, %t); want a started process with ContextErr deadline exceeded", exit, ok)
+	}
+	raw, err := os.ReadFile(pidFile) //nolint:gosec // test-owned temp file
+	if err != nil {
+		t.Fatalf("stub terraform did not start its child: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("terraform child %d survived deadline cancellation", pid)
+		}
+	}
 }

@@ -278,6 +278,7 @@ func extractResourceSensitiveValues(producer *terraform.FileProducer) []string {
 	if !ok || val == "" {
 		return nil
 	}
+	// BuildMainTF returns the raw value; only writeMainTF escapes it.
 	return []string{val}
 }
 

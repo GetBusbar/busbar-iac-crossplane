@@ -4,22 +4,27 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 )
 
 func TestEgressProxyRejectsRequests(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	raw, err := StartEgressProxy(ctx, "gateway.example.com")
+	raw, err := StartEgressProxy(ctx, "gateway.example.com", logging.NewNopLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,10 +103,11 @@ func TestEgressDialRejectsResolvedPrivateAddresses(t *testing.T) {
 	if conn, err := dialer.DialContext(t.Context(), "tcp", address); err == nil {
 		_ = conn.Close()
 		t.Fatal("production dialer connected to a loopback listener")
-	} else if !strings.Contains(err.Error(), "egress destination is not a public IP address") {
+	} else if !errors.Is(err, errEgressNotPublic) {
 		t.Fatalf("expected dial-time policy rejection, got %v", err)
 	}
 
+	logged := &recordingLogger{}
 	// Simulate an allowed hostname resolving to loopback without using DNS.
 	proxy := &egressProxy{
 		auth:      "fixture",
@@ -109,12 +115,51 @@ func TestEgressDialRejectsResolvedPrivateAddresses(t *testing.T) {
 		dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp", address)
 		},
+		log: logged,
 	}
 	server := httptest.NewServer(proxy)
 	defer server.Close()
 	if got := proxyStatus(t, server.Listener.Addr().String(), http.MethodConnect, "gateway.example.com:443", proxy.auth); got != http.StatusForbidden {
-		t.Fatalf("CONNECT status = %d, want %d", got, http.StatusForbidden)
+		t.Fatalf("policy-denied CONNECT status = %d, want %d", got, http.StatusForbidden)
 	}
+	if !logged.saw("Tenant egress dial failed", "policyDenied", true) {
+		t.Fatalf("policy denial was not logged: %v", logged.snapshot())
+	}
+}
+
+type recordingLogger struct {
+	mu      sync.Mutex
+	entries [][]any
+}
+
+func (l *recordingLogger) record(msg string, kv []any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = append(l.entries, append([]any{msg}, kv...))
+}
+
+func (l *recordingLogger) Info(msg string, kv ...any)       { l.record(msg, kv) }
+func (l *recordingLogger) Debug(msg string, kv ...any)      { l.record(msg, kv) }
+func (l *recordingLogger) WithValues(...any) logging.Logger { return l }
+
+func (l *recordingLogger) snapshot() [][]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.entries)
+}
+
+func (l *recordingLogger) saw(msg, key string, value any) bool {
+	for _, entry := range l.snapshot() {
+		if entry[0] != msg {
+			continue
+		}
+		for i := 1; i+1 < len(entry); i += 2 {
+			if entry[i] == key && entry[i+1] == value {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestEgressProxyConnectRelaysTraffic(t *testing.T) {

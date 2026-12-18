@@ -19,6 +19,7 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/reconciler/managed"
 	xpresource "github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	tfjson "github.com/crossplane/upjet/v2/pkg/resource/json"
 	"github.com/crossplane/upjet/v2/pkg/terraform"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -374,6 +375,58 @@ func TestCleanupOrphanWorkspaceOnObserveFailure(t *testing.T) {
 			})
 		}
 	})
+	for _, tc := range []struct {
+		name        string
+		finalizer   bool
+		annotations map[string]string
+		removed     bool
+	}{
+		{name: "initialized external name", removed: true},
+		{name: "finalizer", finalizer: true},
+		{name: "create pending", annotations: map[string]string{meta.AnnotationKeyExternalCreatePending: legacyCreateSucceeded}},
+		{name: "create succeeded", annotations: map[string]string{meta.AnnotationKeyExternalCreateSucceeded: legacyCreateSucceeded}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			hook := &namespaced.Hook{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: "orphan-hook", UID: uuid.NewUUID()}}
+			// The namespaced Hook initializer sets this before Connect.
+			meta.SetExternalName(hook, testTeamNamespace+".orphan-hook")
+			meta.AddAnnotations(hook, tc.annotations)
+			if tc.finalizer {
+				meta.AddFinalizer(hook, "finalizer.managedresource.crossplane.io")
+			}
+			t.Cleanup(func() { _ = store.Remove(hook) })
+			dir := prepareWorkspaceFixture(t, store, hook, nopSecretClient{})
+			external := &externalClient{store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+				ObserveFn: func(context.Context, xpresource.Managed) (managed.ExternalObservation, error) {
+					return managed.ExternalObservation{}, errors.New("unauthorized")
+				},
+			}}
+			if _, err := external.Observe(t.Context(), hook); err == nil {
+				t.Fatal("expected Observe error")
+			}
+			_, err := os.Stat(dir)
+			if removed := errors.Is(err, os.ErrNotExist); removed != tc.removed {
+				t.Fatalf("workspace %s removed=%t, want %t (stat error %v)", dir, removed, tc.removed, err)
+			}
+		})
+	}
+}
+
+func TestObserveOnlyMissingResourceRemovesOrphanWorkspace(t *testing.T) {
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: "observe-only", UID: uuid.NewUUID()}}
+	key.SetManagementPolicies(xpv1.ManagementPolicies{xpv1.ManagementActionObserve})
+	t.Cleanup(func() { _ = store.Remove(key) })
+	dir := prepareWorkspaceFixture(t, store, key, nopSecretClient{})
+	external := &externalClient{store: store, managementPoliciesEnabled: true}
+	obs, err := external.Observe(t.Context(), key)
+	if err != nil || obs.ResourceExists {
+		t.Fatalf("Observe = (%+v, %v); want a missing resource without error", obs, err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("workspace %s leaked for a missing observe-only resource: %v", dir, err)
+	}
 }
 
 func TestVirtualKeyCreateRealExecutorAmbiguity(t *testing.T) {
@@ -598,6 +651,34 @@ func TestIsDefinite4xxRejectionTable(t *testing.T) {
 	}
 }
 
+func TestIsDefinite4xxRejection(t *testing.T) {
+	for _, tc := range []struct {
+		detail   string
+		definite bool
+	}{
+		{"POST /api/v1/admin/keys returned 400 Bad Request", true},
+		{"POST /api/v1/admin/keys returned 401 Unauthorized", true},
+		{"POST /api/v1/admin/keys returned 403 Forbidden", true},
+		{"POST /api/v1/admin/keys returned 409 Conflict", true},
+		{"POST /api/v1/admin/keys returned 422 Unprocessable Entity", true},
+		{"POST /api/v1/admin/keys returned 429 Too Many Requests", true},
+		{"POST /api/v1/admin/keys returned 408 Request Timeout", false},
+		{"POST /api/v1/admin/keys returned 499 Client Closed Request", false},
+		{"POST /api/v1/admin/keys returned 500 Internal Server Error", false},
+		{"POST /api/v1/admin/keys returned 503 Service Unavailable", false},
+		{"dial tcp 10.0.0.1:4000: connection refused", false},
+		{"dial tcp 10.4.0.4:443: i/o timeout", false},
+		{"request canceled after 400ms", false},
+	} {
+		if got := isDefinite4xxRejection(fmt.Errorf("terraform apply: %s", tc.detail)); got != tc.definite {
+			t.Errorf("isDefinite4xxRejection(%q) = %t, want %t", tc.detail, got, tc.definite)
+		}
+	}
+	if isDefinite4xxRejection(nil) {
+		t.Error("isDefinite4xxRejection(nil) = true")
+	}
+}
+
 func TestAnnotationRetryConflictPreservesOptimisticLockForRuntimeUpdate(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := namespaced.AddToScheme(scheme); err != nil {
@@ -742,5 +823,291 @@ func TestVirtualKeyEmptyLabelsRoundTrip(t *testing.T) {
 	labels, ok := params["labels"].(map[string]any)
 	if !ok || len(labels) != 0 {
 		t.Fatalf("GetParameters labels = %#v (ok=%t); want empty map[string]any", params["labels"], ok)
+	}
+}
+
+func TestAnnotationRetryDoesNotAdvanceStaleResourceVersion(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := namespaced.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	enabled, disabled := true, false
+	key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Name: "vk-stale", Namespace: testTeamANamespace, UID: uuid.NewUUID()}}
+	key.Spec.ForProvider.Enabled = &enabled
+	if err := kube.Create(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	external := &externalClient{kube: kube}
+	for _, tc := range []struct {
+		name  string
+		edit  *bool
+		patch func(xpresource.Managed) error
+		want  string
+	}{
+		{"add", &disabled, func(mg xpresource.Managed) error {
+			return external.patchAnnotationsWithRetry(t.Context(), mg, map[string]string{"fixture": "added"})
+		}, "added"},
+		{"remove", &enabled, func(mg xpresource.Managed) error {
+			return external.deleteAnnotationsWithRetry(t.Context(), mg, "fixture")
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stale := &namespaced.VirtualKey{}
+			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), stale); err != nil {
+				t.Fatal(err)
+			}
+			edited := stale.DeepCopy()
+			edited.Spec.ForProvider.Enabled = tc.edit
+			if err := kube.Update(t.Context(), edited); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.patch(stale); err != nil {
+				t.Fatalf("annotation patch after conflict = %v", err)
+			}
+			// The runtime's next full-object Update must not revert the concurrent edit.
+			if err := kube.Update(t.Context(), stale); !apierrors.IsConflict(err) {
+				t.Fatalf("full Update of the stale object = %v; want a conflict", err)
+			}
+			fresh := &namespaced.VirtualKey{}
+			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), fresh); err != nil {
+				t.Fatal(err)
+			}
+			if fresh.Spec.ForProvider.Enabled == nil || *fresh.Spec.ForProvider.Enabled != *tc.edit || fresh.GetAnnotations()["fixture"] != tc.want {
+				t.Fatalf("stored enabled=%v fixture=%q; want %t and %q", fresh.Spec.ForProvider.Enabled, fresh.GetAnnotations()["fixture"], *tc.edit, tc.want)
+			}
+		})
+	}
+}
+
+func TestObserveRecordsSensitiveDigestOnlyAfterPlan(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := cluster.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	ref := xpv1.SecretReference{Name: "document", Namespace: "digest-team"}
+	const inputKey = "value"
+	const document = `{"routes":[]}`
+	for _, tc := range []struct {
+		name      string
+		available bool
+		lateInit  bool
+		recorded  bool
+	}{
+		{name: "marked available without plan"},
+		{name: "late initialized without plan", available: true, lateInit: true},
+		{name: "planned up to date", available: true, recorded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &cluster.Config{ObjectMeta: metav1.ObjectMeta{Name: "digest", UID: uuid.NewUUID()}}
+			obj.Spec.ForProvider.DocumentSecretRef = &xpv1.SecretKeySelector{SecretReference: ref, Key: inputKey}
+			meta.SetExternalName(obj, configExternalName)
+			if tc.available {
+				obj.SetConditions(xpv1.Available())
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+			if err := kube.Create(t.Context(), obj); err != nil {
+				t.Fatal(err)
+			}
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			prepareWorkspaceFixture(t, store, obj, workspaceSecretFixture{ref: ref, data: map[string][]byte{inputKey: []byte(document)}})
+			key := sensitiveDigestKey(fixtureSetup())
+			external := &externalClient{kube: kube, store: store, digestKey: key, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+				ObserveFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
+					mg.SetConditions(xpv1.Available())
+					return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true, ResourceLateInitialized: tc.lateInit}, nil
+				},
+			}}
+			if _, err := external.Observe(t.Context(), obj); err != nil {
+				t.Fatal(err)
+			}
+			fresh := &cluster.Config{}
+			if err := kube.Get(t.Context(), client.ObjectKeyFromObject(obj), fresh); err != nil {
+				t.Fatal(err)
+			}
+			got := fresh.GetAnnotations()[appliedSensitiveDigestAnnotation]
+			if recorded := got == sensitiveDigest(key, document); recorded != tc.recorded || (!tc.recorded && got != "") {
+				t.Fatalf("applied digest %q recorded=%t, want %t", got, recorded, tc.recorded)
+			}
+		})
+	}
+}
+
+func TestDeleteInterruptedCreateClearsOutcomeUnknown(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := namespaced.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube := fake.NewClientBuilder().WithScheme(scheme).Build()
+	key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{
+		Name: "vk-interrupted", Namespace: testTeamANamespace, UID: uuid.NewUUID(),
+		Finalizers: []string{"finalizer.managedresource.crossplane.io"},
+		Annotations: map[string]string{
+			meta.AnnotationKeyExternalCreatePending: legacyCreateSucceeded,
+			createOutcomeUnknownAnnotation:          legacyCreateSucceeded,
+		},
+	}}
+	key.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: "vk-interrupted-secret"})
+	if err := kube.Create(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Delete(t.Context(), key); err != nil {
+		t.Fatal(err)
+	}
+	deleting := &namespaced.VirtualKey{}
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), deleting); err != nil {
+		t.Fatal(err)
+	}
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	t.Cleanup(func() { _ = store.Remove(key) })
+	dir := prepareWorkspaceFixture(t, store, deleting, nopSecretClient{})
+	statePath := filepath.Join(dir, stateFilename)
+	if err := writeJSON(statePath, fixtureState(`{"id":"`+recordedID+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	destroyed := 0
+	external := &externalClient{kube: kube, store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+		DeleteFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalDelete, error) {
+			if meta.GetExternalName(mg) != recordedID {
+				t.Fatalf("destroy targeted %q, want the recorded key", meta.GetExternalName(mg))
+			}
+			destroyed++
+			return managed.ExternalDelete{}, writeJSON(statePath, tfjson.NewStateV4())
+		},
+	}}
+	if obs, err := external.Observe(t.Context(), deleting); err != nil || !obs.ResourceExists {
+		t.Fatalf("Observe before delete = (%+v, %v); want the recorded key to exist", obs, err)
+	}
+	if _, err := external.Delete(t.Context(), deleting); err != nil || destroyed != 1 {
+		t.Fatalf("Delete = %v after %d destroys; want one successful destroy", err, destroyed)
+	}
+	// The runtime persists only status after Delete, so the next reconcile
+	// reads the object without the in-memory external name.
+	next := &namespaced.VirtualKey{}
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(key), next); err != nil {
+		t.Fatal(err)
+	}
+	if meta.GetExternalName(next) != "" || next.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
+		t.Fatalf("stored annotations after destroy = %v; want no external name and no outcome-unknown marker", next.GetAnnotations())
+	}
+	if obs, err := external.Observe(t.Context(), next); err != nil || obs.ResourceExists {
+		t.Fatalf("Observe after delete = (%+v, %v); want the key gone so finalization can proceed", obs, err)
+	}
+}
+
+func TestVirtualKeyPublicationFailureRevokesWithoutTouchingForeignSecret(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, namespaced.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	errLostResponse := errors.New("connection Secret patch response lost")
+	for _, tc := range []struct {
+		name    string
+		mutate  func(context.Context, client.WithWatch, *corev1.Secret) error
+		refused bool
+	}{
+		{name: "recreated with a new UID", refused: true, mutate: func(ctx context.Context, c client.WithWatch, s *corev1.Secret) error {
+			if err := c.Delete(ctx, s); err != nil {
+				return err
+			}
+			replacement := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: s.Name, Namespace: s.Namespace, UID: uuid.NewUUID(), OwnerReferences: s.OwnerReferences,
+			}}
+			if err := c.Create(ctx, replacement); err != nil {
+				return err
+			}
+			// The fake client restarts resourceVersion on create; advance it as a real API server would.
+			meta.AddAnnotations(replacement, map[string]string{"fixture": "recreated"})
+			return c.Update(ctx, replacement)
+		}},
+		{name: "filled by another writer", refused: true, mutate: func(ctx context.Context, c client.WithWatch, s *corev1.Secret) error {
+			s.Data = map[string][]byte{"foreign": []byte("data")}
+			return c.Update(ctx, s)
+		}},
+		{name: "taken over by another owner", refused: true, mutate: func(ctx context.Context, c client.WithWatch, s *corev1.Secret) error {
+			s.OwnerReferences = nil
+			return c.Update(ctx, s)
+		}},
+		{name: "committed but response lost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{Namespace: testTeamNamespace, Name: testAppName, UID: uuid.NewUUID()}}
+			obj.SetWriteConnectionSecretToReference(&xpv1.LocalSecretReference{Name: testConnectionName})
+			secretPatches := 0
+			var foreign *corev1.Secret
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, target client.Object, patch client.Patch, opts ...client.PatchOption) error {
+					if len((&client.PatchOptions{}).ApplyOptions(opts).DryRun) != 0 {
+						return nil
+					}
+					if _, isSecret := target.(*corev1.Secret); !isSecret {
+						return c.Patch(ctx, target, patch, opts...)
+					}
+					secretPatches++
+					if secretPatches > 1 {
+						return c.Patch(ctx, target, patch, opts...)
+					}
+					if tc.mutate == nil {
+						if err := c.Patch(ctx, target, patch, opts...); err != nil {
+							return err
+						}
+						return errLostResponse
+					}
+					current := &corev1.Secret{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(target), current); err != nil {
+						return err
+					}
+					if err := tc.mutate(ctx, c, current); err != nil {
+						t.Fatal(err)
+					}
+					foreign = &corev1.Secret{}
+					if err := c.Get(ctx, client.ObjectKeyFromObject(target), foreign); err != nil {
+						t.Fatal(err)
+					}
+					return c.Patch(ctx, target, patch, opts...)
+				},
+			}).Build()
+			store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+			t.Cleanup(func() { _ = store.Remove(obj) })
+			dir := prepareWorkspaceFixture(t, store, obj, nopSecretClient{})
+			revoked := 0
+			external := &externalClient{kube: kube, store: store, managementPoliciesEnabled: true, ExternalClient: managed.ExternalClientFns{
+				CreateFn: func(_ context.Context, mg xpresource.Managed) (managed.ExternalCreation, error) {
+					if err := writeJSON(filepath.Join(dir, stateFilename), fixtureState(`{"id":"`+recordedID+`"}`)); err != nil {
+						t.Fatal(err)
+					}
+					meta.SetExternalName(mg, recordedID)
+					return managed.ExternalCreation{ConnectionDetails: managed.ConnectionDetails{testCredential: []byte(testMinted)}}, nil
+				},
+				DeleteFn: func(context.Context, xpresource.Managed) (managed.ExternalDelete, error) {
+					revoked++
+					return managed.ExternalDelete{}, nil
+				},
+			}}
+			_, err := external.Create(t.Context(), obj)
+			wantErr := errLostResponse
+			if tc.refused {
+				wantErr = errReservationChanged
+			}
+			if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "newly minted key revoked") || revoked != 1 {
+				t.Fatalf("Create = %v after %d revocations; want %v with the key revoked once", err, revoked, wantErr)
+			}
+			secret := &corev1.Secret{}
+			if err := kube.Get(t.Context(), client.ObjectKey{Namespace: testTeamNamespace, Name: testConnectionName}, secret); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.refused {
+				if len(secret.Data) != 0 {
+					t.Fatalf("revoked token left in the connection Secret: %v", secret.Data)
+				}
+				return
+			}
+			if secretPatches != 1 || secret.UID != foreign.UID || secret.ResourceVersion != foreign.ResourceVersion || len(secret.Data[testCredential]) != 0 {
+				t.Fatalf("refused publication changed the Secret after %d patches: %+v", secretPatches, secret)
+			}
+		})
 	}
 }

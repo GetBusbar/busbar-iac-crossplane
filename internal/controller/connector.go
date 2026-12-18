@@ -49,17 +49,17 @@ const (
 	terraformApply             = "apply"
 	terraformNoLock            = "-lock=false"
 	virtualKeyCreateTimeout    = 25 * time.Second
-	publishTimeout             = 12 * time.Second
-	externalNamePersistTimeout = 8 * time.Second
+	publishTimeout             = 10 * time.Second
+	externalNamePersistTimeout = 10 * time.Second
 	revokeTimeout              = 25 * time.Second
-	clearPublishedTimeout      = 10 * time.Second
+	secretClearTimeout         = 10 * time.Second
 
 	// UnpublishedKeyRollbackBudget covers publication, detached external-name
-	// persistence, revocation, and connection-Secret clearing in sequence.
-	UnpublishedKeyRollbackBudget = publishTimeout + externalNamePersistTimeout + revokeTimeout + clearPublishedTimeout
+	// persistence, revocation, and clearing the revoked token in sequence.
+	UnpublishedKeyRollbackBudget = publishTimeout + externalNamePersistTimeout + revokeTimeout + secretClearTimeout
 
-	// VirtualKeyCreateBudget covers detached VirtualKey apply plus publication,
-	// external-name persistence, revocation, and connection-Secret clearing.
+	// VirtualKeyCreateBudget covers detached VirtualKey apply plus the
+	// unpublished-key rollback.
 	VirtualKeyCreateBudget = virtualKeyCreateTimeout + UnpublishedKeyRollbackBudget
 )
 
@@ -179,6 +179,8 @@ type externalClient struct {
 // (or an observe-only resource is absent) on a resource that does not yet carry
 // a finalizer and has no create marker, preventing plaintext credentials from
 // leaking on disk if the resource is deleted before its first successful Observe.
+// A workspace for an external name alone is rebuilt from that name on the next
+// Connect.
 func cleanupOrphanWorkspace(store *WorkspaceStore, mg xpresource.Managed) {
 	if store == nil || mg == nil || mg.GetUID() == "" {
 		return
@@ -252,7 +254,9 @@ func (e *externalClient) clearResolvedCreateUnknown(ctx context.Context, mg xpre
 }
 
 func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Managed) (managed.ExternalObservation, error) {
-	wasAvailable := mg.GetCondition(xpv1.TypeReady).Status == corev1.ConditionTrue
+	// Upjet plans only for resources already marked Available, and reports
+	// up to date without a plan while it marks them or updates their spec.
+	planned := mg.GetCondition(xpv1.TypeReady).Equal(xpv1.Available())
 	obs, err := e.ExternalClient.Observe(ctx, mg)
 	if err != nil {
 		cleanupOrphanWorkspace(e.store, mg)
@@ -261,10 +265,7 @@ func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Manag
 	if err := e.clearResolvedCreateUnknown(ctx, mg, obs); err != nil {
 		return obs, err
 	}
-	// Only record the applied-sensitive digest after an Observe that actually ran
-	// a plan (Upjet skips planning when initially marking a resource Available or
-	// late-initializing); Create and Update record the digest directly.
-	if obs.ResourceExists && obs.ResourceUpToDate && wasAvailable && !obs.ResourceLateInitialized {
+	if planned && obs.ResourceExists && obs.ResourceUpToDate && !obs.ResourceLateInitialized {
 		if err := e.recordAppliedSensitiveDigest(ctx, mg); err != nil {
 			return obs, err
 		}
@@ -467,7 +468,12 @@ func (e *externalClient) createVirtualKey(ctx context.Context, mg xpresource.Man
 		return creation, err
 	}
 	if err := e.publishMintedCredentials(ctx, mg, reserved, creation.ConnectionDetails); err != nil {
-		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, reserved)
+		// A failed or timed-out patch may still have committed the token.
+		published := reserved
+		if errors.Is(err, errReservationChanged) {
+			published = nil
+		}
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, published)
 	}
 	if err := e.persistMintedExternalName(ctx, preCreate, mg); err != nil {
 		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey external-name", err, reserved)
@@ -553,6 +559,10 @@ func (e *externalClient) markCreateOutcomeUnknown(ctx context.Context, mg xpreso
 	return fmt.Errorf("%w: %w", errCreateOutcomeUnknown, applyErr)
 }
 
+// errReservationChanged means publication wrote nothing because the reserved
+// Secret was replaced, filled, or taken over by another owner.
+var errReservationChanged = errors.New("connection Secret reservation changed before publication")
+
 func (e *externalClient) publishMintedCredentials(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret, details managed.ConnectionDetails) error {
 	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
 	defer cancel()
@@ -565,7 +575,7 @@ func (e *externalClient) publishMintedCredentials(ctx context.Context, mg xpreso
 		return fmt.Errorf("read reserved connection Secret after conflict: %w", err)
 	}
 	if !metav1.IsControlledBy(fresh, mg) || len(fresh.Data) != 0 || fresh.UID != reserved.UID {
-		return errors.New("connection Secret reservation changed before publication")
+		return errReservationChanged
 	}
 	return e.persistConnectionSecret(publishCtx, fresh, details)
 }
@@ -629,7 +639,7 @@ func (e *externalClient) clearPublishedConnectionSecret(ctx context.Context, mg 
 	if e.kube == nil {
 		return nil
 	}
-	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clearPublishedTimeout)
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretClearTimeout)
 	defer cancel()
 	return e.patchEmptySecretOnce(clearCtx, mg, published, true)
 }
@@ -773,6 +783,10 @@ func (e *externalClient) patchAnnotationsWithRetry(ctx context.Context, mg xpres
 	return e.patchAnnotationsFromBaseWithRetry(ctx, mg, mg, annotations)
 }
 
+// patchAnnotationsFromBaseWithRetry adds annotations through an optimistic-lock
+// patch from base. After a conflict it patches a fresh read but leaves the
+// resourceVersion of mg, whose spec may be stale, so a later full Update of mg
+// conflicts instead of reverting concurrent edits.
 func (e *externalClient) patchAnnotationsFromBaseWithRetry(ctx context.Context, base, mg xpresource.Managed, annotations map[string]string) error {
 	patchFrom := func(from xpresource.Managed, advanceVersion bool) error {
 		if e.kube != nil {
@@ -869,16 +883,16 @@ func (e *externalClient) deleteInterruptedCreate(ctx context.Context, mg xpresou
 		return managed.ExternalDelete{}, nil
 	}
 	meta.SetExternalName(mg, id)
-	del, err := e.ExternalClient.Delete(ctx, mg)
-	if err != nil {
-		return del, err
+	deletion, err := e.ExternalClient.Delete(ctx, mg)
+	if err != nil || mg.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
+		return deletion, err
 	}
-	if mg.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
-		if clearErr := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); clearErr != nil {
-			return del, fmt.Errorf("clear %s annotation after interrupted-create destroy: %w", createOutcomeUnknownAnnotation, clearErr)
-		}
+	// The external name is not persisted, so the destroyed state no longer
+	// proves the outcome; clear the marker that would otherwise block finalization.
+	if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
+		return deletion, fmt.Errorf("clear %s annotation after deleting the recorded key: %w", createOutcomeUnknownAnnotation, err)
 	}
-	return del, nil
+	return deletion, nil
 }
 
 const connectionWriteCheck = "busbar.crossplane.io/connection-write-check"

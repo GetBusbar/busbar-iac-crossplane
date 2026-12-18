@@ -105,7 +105,7 @@ func generatedResourceReplacements(scope string) []replacement {
 		selector = "v1.LocalSecretKeySelector"
 	}
 	oldRule := "|| has(self.forProvider.documentSecretRef)"
-	replacements := make([]replacement, 0, 27)
+	replacements := make([]replacement, 0, 28)
 	replacements = append(replacements,
 		replacement{"zz_config_types.go", "DocumentSecretRef " + selector + " `json:\"documentSecretRef\" tf:\"-\"`", "DocumentSecretRef *" + selector + " `json:\"documentSecretRef,omitempty\" tf:\"-\"`", 2},
 		replacement{"zz_config_types.go", oldRule, oldRule + " || (has(self.initProvider) && has(self.initProvider.documentSecretRef))", 1},

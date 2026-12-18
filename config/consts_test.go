@@ -8,6 +8,7 @@ const (
 	testNamespacedGroup = "busbar.busbar.m.crossplane.io"
 	testConfig          = "config"
 	testFieldName       = "name"
+	testFieldSpec       = "spec"
 	testHook            = "hook"
 	testVirtualKeys     = "virtualkeys"
 	testRedactor        = "redactor"

@@ -19,8 +19,6 @@ import (
 	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 )
 
-var errEgressPolicyDenied = errors.New("egress destination is not a public IP address")
-
 // StartEgressProxy starts the authenticated CONNECT proxy for tenant workspaces.
 func StartEgressProxy(ctx context.Context, allowlist string, logger ...logging.Logger) (string, error) {
 	log := logging.NewNopLogger()
@@ -66,10 +64,13 @@ func newProxyDialer() *net.Dialer {
 	return &net.Dialer{Timeout: 10 * time.Second, Control: validateDialAddress}
 }
 
+// errEgressNotPublic marks a dial refused by the tenant egress IP policy.
+var errEgressNotPublic = errors.New("egress destination is not a public IP address")
+
 func validateDialAddress(_, address string, _ syscall.RawConn) error {
 	destination, err := netip.ParseAddrPort(address)
 	if err != nil || isForbiddenIP(destination.Addr()) {
-		return errEgressPolicyDenied
+		return errEgressNotPublic
 	}
 	return nil
 }
@@ -91,10 +92,11 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upstream, err := p.dial(r.Context(), "tcp", target)
 	if err != nil {
+		denied := errors.Is(err, errEgressNotPublic)
 		if p.log != nil {
-			p.log.Info("Tenant egress dial failed", "target", target, "error", err)
+			p.log.Info("Tenant egress dial failed", "target", target, "policyDenied", denied, "error", err)
 		}
-		if errors.Is(err, errEgressPolicyDenied) {
+		if denied {
 			http.Error(w, "egress destination denied", http.StatusForbidden)
 			return
 		}
