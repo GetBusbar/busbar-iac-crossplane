@@ -664,6 +664,21 @@ func (e *externalClient) clearPublishedConnectionSecret(ctx context.Context, mg 
 	return e.patchEmptySecretOnce(clearCtx, mg, published, details, true)
 }
 
+func stripMintedConnectionKeys(desired *corev1.Secret, details managed.ConnectionDetails) bool {
+	changed := false
+	for key, minted := range details {
+		if existing, ok := desired.Data[key]; ok && bytes.Equal(existing, minted) {
+			delete(desired.Data, key)
+			changed = true
+		}
+		if existing, ok := desired.StringData[key]; ok && existing == string(minted) {
+			delete(desired.StringData, key)
+			changed = true
+		}
+	}
+	return changed
+}
+
 func (e *externalClient) patchEmptySecretOnce(ctx context.Context, mg xpresource.Managed, target *corev1.Secret, details managed.ConnectionDetails, retryOnConflict bool) error {
 	current := &corev1.Secret{}
 	if err := e.kube.Get(ctx, client.ObjectKeyFromObject(target), current); err != nil {
@@ -676,18 +691,7 @@ func (e *externalClient) patchEmptySecretOnce(ctx context.Context, mg xpresource
 		return nil
 	}
 	desired := current.DeepCopy()
-	changed := false
-	for key, minted := range details {
-		if existing, ok := desired.Data[key]; ok && bytes.Equal(existing, minted) {
-			delete(desired.Data, key)
-			changed = true
-		}
-		if existing, ok := desired.StringData[key]; ok && existing == string(minted) {
-			delete(desired.StringData, key)
-			changed = true
-		}
-	}
-	if !changed {
+	if !stripMintedConnectionKeys(desired, details) {
 		return nil
 	}
 	patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})

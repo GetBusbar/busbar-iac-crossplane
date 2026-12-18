@@ -80,16 +80,16 @@ func TestPublishMintedCredentialsConflictRevalidatesAndRollbackPreservesOtherKey
 		}).Build()
 
 	ext := &externalClient{kube: kube}
-	minted := managed.ConnectionDetails{"token": []byte("secret-value")}
+	minted := managed.ConnectionDetails{credentialToken: []byte("secret-value")}
 	if err := ext.publishMintedCredentials(t.Context(), key, reserved, minted); !errors.Is(err, errReservationChanged) {
 		t.Fatalf("publishMintedCredentials = %v, want errReservationChanged", err)
 	}
 
 	// Verify clearPublishedConnectionSecret deletes only matching minted keys, preserving other keys.
 	reserved.Data = map[string][]byte{
-		"token":    []byte("secret-value"),
-		"other":    []byte("do-not-delete"),
-		"modified": []byte("different"),
+		credentialToken: []byte("secret-value"),
+		"other":         []byte("do-not-delete"),
+		"modified":      []byte("different"),
 	}
 	reserved.Annotations = nil
 	kube2 := fake.NewClientBuilder().WithScheme(scheme).WithObjects(reserved).Build()
@@ -101,7 +101,7 @@ func TestPublishMintedCredentialsConflictRevalidatesAndRollbackPreservesOtherKey
 	if err := kube2.Get(t.Context(), client.ObjectKeyFromObject(reserved), after); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := after.Data["token"]; ok {
+	if _, ok := after.Data[credentialToken]; ok {
 		t.Fatal("minted token key should have been removed during rollback")
 	}
 	if string(after.Data["other"]) != "do-not-delete" || string(after.Data["modified"]) != "different" {
@@ -233,9 +233,9 @@ func TestWorkspaceSensitiveDigestRespectsAllowIgnoredFlag(t *testing.T) {
 		terraformResourceKey: map[string]any{
 			hookKind: map[string]any{
 				terraformLabel(hook.GetName()): map[string]any{
-					"settings": `{"token":"abc"}`,
+					settingsAttribute: `{"token":"abc"}`,
 					"lifecycle": map[string]any{
-						"ignore_changes": []string{"settings"},
+						"ignore_changes": []string{settingsAttribute},
 					},
 				},
 			},

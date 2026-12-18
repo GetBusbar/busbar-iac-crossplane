@@ -9,6 +9,16 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
+const (
+	testDefaultNamespace   = "default"
+	testManagementPolicies = "managementPolicies"
+	testExpiresAtSample    = "2027-01-01T00:00:00Z"
+	testHookTap            = "tap"
+	testHookGate           = "gate"
+	testPromptRO           = "ro"
+	testPromptRW           = "rw"
+)
+
 func TestPackagedVirtualKeyRejectsConflictingExpiry(t *testing.T) {
 	for _, group := range []string{testClusterGroup, testNamespacedGroup} {
 		t.Run(group, func(t *testing.T) {
@@ -18,7 +28,7 @@ func TestPackagedVirtualKeyRejectsConflictingExpiry(t *testing.T) {
 			buildObj := func(forAt, forIn, initAt, initIn string) map[string]any {
 				ref := map[string]any{testFieldName: "connection"}
 				if group == testClusterGroup {
-					ref["namespace"] = "default"
+					ref["namespace"] = testDefaultNamespace
 				}
 				forP := map[string]any{testFieldName: "vk-expiry"}
 				if forAt != "" {
@@ -28,7 +38,7 @@ func TestPackagedVirtualKeyRejectsConflictingExpiry(t *testing.T) {
 					forP["expiresIn"] = forIn
 				}
 				spec := map[string]any{
-					"managementPolicies":         []any{"*"},
+					testManagementPolicies:       []any{"*"},
 					testForProvider:              forP,
 					"writeConnectionSecretToRef": ref,
 				}
@@ -50,13 +60,13 @@ func TestPackagedVirtualKeyRejectsConflictingExpiry(t *testing.T) {
 				forAt, forIn, initAt, initIn string
 				allow                        bool
 			}{
-				{"only expiresAt", "2027-01-01T00:00:00Z", "", "", "", true},
+				{"only expiresAt", testExpiresAtSample, "", "", "", true},
 				{"only expiresIn", "", "1h", "", "", true},
 				{"only init expiresIn", "", "", "", "1h", true},
-				{"both in forProvider", "2027-01-01T00:00:00Z", "1h", "", "", false},
-				{"forProvider expiresAt and initProvider expiresIn", "2027-01-01T00:00:00Z", "", "", "1h", false},
-				{"initProvider expiresAt and forProvider expiresIn", "", "1h", "2027-01-01T00:00:00Z", "", false},
-				{"both in initProvider", "", "", "2027-01-01T00:00:00Z", "1h", false},
+				{"both in forProvider", testExpiresAtSample, "1h", "", "", false},
+				{"forProvider expiresAt and initProvider expiresIn", testExpiresAtSample, "", "", "1h", false},
+				{"initProvider expiresAt and forProvider expiresIn", "", "1h", testExpiresAtSample, "", false},
+				{"both in initProvider", "", "", testExpiresAtSample, "1h", false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, buildObj(tc.forAt, tc.forIn, tc.initAt, tc.initIn), nil, 1_000_000)
@@ -104,8 +114,8 @@ func TestPackagedHookAdmissionAndEnums(t *testing.T) {
 					forP["prompt"] = forPrompt
 				}
 				spec := map[string]any{
-					"managementPolicies": []any{"*"},
-					testForProvider:      forP,
+					testManagementPolicies: []any{"*"},
+					testForProvider:        forP,
 				}
 				if initKind != "" || initPrompt != "" {
 					initP := map[string]any{}
@@ -125,13 +135,13 @@ func TestPackagedHookAdmissionAndEnums(t *testing.T) {
 				forKind, forPrompt, initKind, initPrompt string
 				allow                                    bool
 			}{
-				{"tap with ro allowed", "tap", "ro", "", "", true},
-				{"gate with rw allowed", "gate", "rw", "", "", true},
-				{"forProvider tap overrides initProvider gate with rw", "tap", "rw", "gate", "", false},
-				{"forProvider tap with initProvider rw", "tap", "", "", "rw", false},
-				{"initProvider tap with forProvider rw", "", "rw", "tap", "", false},
-				{"initProvider tap with initProvider rw", "", "", "tap", "rw", false},
-				{"forProvider gate overrides initProvider tap with rw", "gate", "rw", "tap", "", true},
+				{"tap with ro allowed", testHookTap, testPromptRO, "", "", true},
+				{"gate with rw allowed", testHookGate, testPromptRW, "", "", true},
+				{"forProvider tap overrides initProvider gate with rw", testHookTap, testPromptRW, testHookGate, "", false},
+				{"forProvider tap with initProvider rw", testHookTap, "", "", testPromptRW, false},
+				{"initProvider tap with forProvider rw", "", testPromptRW, testHookTap, "", false},
+				{"initProvider tap with initProvider rw", "", "", testHookTap, testPromptRW, false},
+				{"forProvider gate overrides initProvider tap with rw", testHookGate, testPromptRW, testHookTap, "", true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					errs, _ := validator.Validate(t.Context(), field.NewPath(""), structural, buildHook(tc.forKind, tc.forPrompt, tc.initKind, tc.initPrompt), nil, 1_000_000)
@@ -160,14 +170,14 @@ func TestPackagedVirtualKeyRejectsCrossBranchEffectiveIssueChange(t *testing.T) 
 			build := func(forIssue, initIssue string) map[string]any {
 				ref := map[string]any{testFieldName: "connection"}
 				if group == testClusterGroup {
-					ref["namespace"] = "default"
+					ref["namespace"] = testDefaultNamespace
 				}
 				forP := map[string]any{testFieldName: "checkout"}
 				if forIssue != "" {
 					forP["issue"] = forIssue
 				}
 				spec := map[string]any{
-					"managementPolicies":         []any{"*"},
+					testManagementPolicies:       []any{"*"},
 					testForProvider:              forP,
 					"writeConnectionSecretToRef": ref,
 				}
