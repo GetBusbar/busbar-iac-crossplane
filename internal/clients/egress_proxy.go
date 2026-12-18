@@ -21,13 +21,25 @@ import (
 
 // StartEgressProxy starts the authenticated CONNECT proxy for tenant workspaces.
 func StartEgressProxy(ctx context.Context, allowlist string, logger ...logging.Logger) (string, error) {
+	addr, _, err := StartManagedEgressProxy(ctx, allowlist, logger...)
+	return addr, err
+}
+
+// StartManagedEgressProxy starts the authenticated CONNECT proxy and returns a
+// supervision waiter that reports unexpected terminal Serve errors while
+// treating normal shutdown via ctx as nil.
+func StartManagedEgressProxy(ctx context.Context, allowlist string, logger ...logging.Logger) (string, func(context.Context) error, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	return startManagedEgressProxyWithListener(ctx, listener, allowlist, logger...)
+}
+
+func startManagedEgressProxyWithListener(ctx context.Context, listener net.Listener, allowlist string, logger ...logging.Logger) (string, func(context.Context) error, error) {
 	log := logging.NewNopLogger()
 	if len(logger) > 0 && logger[0] != nil {
 		log = logger[0]
-	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp4", "127.0.0.1:0")
-	if err != nil {
-		return "", err
 	}
 	access := url.UserPassword("busbar", rand.Text())
 	dialer := newProxyDialer()
@@ -43,9 +55,29 @@ func StartEgressProxy(ctx context.Context, allowlist string, logger ...logging.L
 		MaxHeaderBytes:    8192,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	go func() { _ = server.Serve(listener) }()
+	errCh := make(chan error, 1)
+	go func() {
+		err := server.Serve(listener)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Info("Namespaced egress proxy stopped unexpectedly", "error", err)
+			errCh <- err
+			return
+		}
+		close(errCh)
+	}()
 	context.AfterFunc(ctx, func() { _ = server.Close() })
-	return (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: access}).String(), nil
+	wait := func(runCtx context.Context) error {
+		select {
+		case err, ok := <-errCh:
+			if ok && err != nil {
+				return err
+			}
+			return nil
+		case <-runCtx.Done():
+			return nil
+		}
+	}
+	return (&url.URL{Scheme: "http", Host: listener.Addr().String(), User: access}).String(), wait, nil
 }
 
 func password(access *url.Userinfo) string {

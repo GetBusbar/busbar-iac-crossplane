@@ -54,13 +54,22 @@ const (
 
 // WorkspaceStore generates and initializes synchronous Terraform workspaces.
 type WorkspaceStore struct {
-	log        logging.Logger
-	flags      *feature.Flags
-	disableCLI bool
+	log              logging.Logger
+	flags            *feature.Flags
+	disableCLI       bool
+	providerSetup    *terraform.Setup
+	providerVariants []string
 }
 
 func NewWorkspaceStore(log logging.Logger, flags *feature.Flags) *WorkspaceStore {
 	return &WorkspaceStore{log: log, flags: flags}
+}
+
+func (s *WorkspaceStore) withProviderVariants(setup terraform.Setup, variants []string) *WorkspaceStore {
+	copied := *s
+	copied.providerSetup = &setup
+	copied.providerVariants = variants
+	return &copied
 }
 
 // DisableCLI enables file production without Terraform subprocesses in tests.
@@ -96,11 +105,20 @@ func (s *WorkspaceStore) Workspace(ctx context.Context, secrets resource.SecretC
 			return nil, err
 		}
 	}
-	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(terraformOutputFilter(setup, extraSecrets...))), nil
+	var filter func(string) string
+	if s.providerVariants != nil && s.providerSetup != nil && reflect.DeepEqual(s.providerSetup.Configuration, setup.Configuration) {
+		if len(extraSecrets) == 0 {
+			filter = newOutputFilter(s.providerVariants)
+		} else {
+			filter = newOutputFilter(extendRedactionVariants(s.providerVariants, extraSecrets))
+		}
+	} else {
+		filter = terraformOutputFilter(setup, extraSecrets...)
+	}
+	return terraform.NewWorkspace(dir, terraform.WithLogger(s.log), terraform.WithExecutor(executor), terraform.WithFilterFn(filter)), nil
 }
 
-func terraformOutputFilter(setup terraform.Setup, extraSecrets ...string) func(string) string {
-	variants := collectRedactionVariants(setup, extraSecrets)
+func newOutputFilter(variants []string) func(string) string {
 	return func(output string) string {
 		output = stripDiagnosticSnippets(output)
 		for _, v := range variants {
@@ -110,16 +128,21 @@ func terraformOutputFilter(setup terraform.Setup, extraSecrets ...string) func(s
 	}
 }
 
+func terraformOutputFilter(setup terraform.Setup, extraSecrets ...string) func(string) string {
+	return newOutputFilter(collectRedactionVariants(setup, extraSecrets))
+}
+
 func addRedactionEncodings(seen map[string]struct{}, literal string) {
 	if literal == "" {
 		return
 	}
 	seen[literal] = struct{}{}
-	escaped := clients.EscapeTerraformTemplate(literal)
-	if escaped != "" {
+	bases := []string{literal}
+	if escaped := clients.EscapeTerraformTemplate(literal); escaped != "" && escaped != literal {
 		seen[escaped] = struct{}{}
+		bases = append(bases, escaped)
 	}
-	for _, base := range []string{literal, escaped} {
+	for _, base := range bases {
 		for _, htmlEscape := range []bool{true, false} {
 			lvl1 := jsonStringInner(base, htmlEscape)
 			if lvl1 == "" {
@@ -136,6 +159,27 @@ func addRedactionEncodings(seen map[string]struct{}, literal string) {
 	}
 }
 
+func collectProviderRedactionVariants(setup terraform.Setup) []string {
+	seen := make(map[string]struct{})
+	for _, value := range setup.Configuration {
+		if literal, ok := value.(string); ok {
+			addRedactionEncodings(seen, literal)
+		}
+	}
+	return sortRedactionVariants(seen)
+}
+
+func extendRedactionVariants(providerVariants, extraSecrets []string) []string {
+	seen := make(map[string]struct{}, len(providerVariants)+len(extraSecrets)*4)
+	for _, v := range providerVariants {
+		seen[v] = struct{}{}
+	}
+	for _, secret := range extraSecrets {
+		addRedactionEncodings(seen, secret)
+	}
+	return sortRedactionVariants(seen)
+}
+
 func collectRedactionVariants(setup terraform.Setup, extraSecrets []string) []string {
 	seen := make(map[string]struct{})
 	for _, value := range setup.Configuration {
@@ -146,6 +190,10 @@ func collectRedactionVariants(setup terraform.Setup, extraSecrets []string) []st
 	for _, secret := range extraSecrets {
 		addRedactionEncodings(seen, secret)
 	}
+	return sortRedactionVariants(seen)
+}
+
+func sortRedactionVariants(seen map[string]struct{}) []string {
 	variants := make([]string, 0, len(seen))
 	for v := range seen {
 		variants = append(variants, v)
@@ -368,7 +416,7 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer, origina
 	tr := producer.Resource
 	path := filepath.Join(producer.Dir, stateFilename)
 	externalName := meta.GetExternalName(tr)
-	canReset := externalName != "" || meta.WasDeleted(tr) || isReadOrDeleteOnly(tr)
+	canReset := externalName != "" || (!hasCreateMarker(tr) && tr.GetAnnotations()[createOutcomeUnknownAnnotation] == "" && (meta.WasDeleted(tr) || isReadOrDeleteOnly(tr)))
 	state, err := readOrResetState(path, canReset)
 	if err != nil {
 		return err

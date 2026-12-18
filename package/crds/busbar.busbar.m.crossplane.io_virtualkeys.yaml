@@ -280,6 +280,10 @@ spec:
                 || 'Create' in self.managementPolicies || 'Update' in self.managementPolicies))
                 || (has(self.writeConnectionSecretToRef) && size(self.writeConnectionSecretToRef.name)
                 > 0)
+            - message: expiresAt and expiresIn are mutually exclusive.
+              rule: '!((has(self.forProvider.expiresAt) || (has(self.initProvider)
+                && has(self.initProvider.expiresAt))) && (has(self.forProvider.expiresIn)
+                || (has(self.initProvider) && has(self.initProvider.expiresIn))))'
             - message: Initial immutable fields cannot be added or removed. Replace
                 the managed resource to change them.
               rule: 'has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider)
@@ -418,7 +422,8 @@ spec:
         - message: issue is immutable. Replace the managed resource to change it.
           rule: (has(self.spec.forProvider.issue) == has(oldSelf.spec.forProvider.issue)
             && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue ==
-            oldSelf.spec.forProvider.issue)) || (!has(oldSelf.spec.forProvider.issue)
+            oldSelf.spec.forProvider.issue)) || ((!has(oldSelf.spec.forProvider.issue)
+            && !(has(self.spec.initProvider) && has(self.spec.initProvider.issue)))
             && has(self.spec.forProvider.issue) && self.spec.forProvider.issue ==
             'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId)
             && size(oldSelf.status.atProvider.issuedPublicId) > 0)
@@ -427,11 +432,27 @@ spec:
             == (has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))
             && (!(has(self.spec.initProvider) && has(self.spec.initProvider.issue))
             || self.spec.initProvider.issue == oldSelf.spec.initProvider.issue)) ||
-            (!(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))
-            && (has(self.spec.initProvider) && has(self.spec.initProvider.issue))
-            && self.spec.initProvider.issue == 'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider)
-            && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId)
+            ((!has(oldSelf.spec.forProvider.issue) && !(has(oldSelf.spec.initProvider)
+            && has(oldSelf.spec.initProvider.issue))) && (has(self.spec.initProvider)
+            && has(self.spec.initProvider.issue)) && self.spec.initProvider.issue
+            == 'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider) &&
+            has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId)
             > 0)
+        - message: issue is immutable. Replace the managed resource to change it.
+          rule: '((has(self.spec.forProvider.issue) || (has(self.spec.initProvider)
+            && has(self.spec.initProvider.issue))) == (has(oldSelf.spec.forProvider.issue)
+            || (has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue)))
+            && (!(has(self.spec.forProvider.issue) || (has(self.spec.initProvider)
+            && has(self.spec.initProvider.issue))) || (has(self.spec.forProvider.issue)
+            ? self.spec.forProvider.issue : self.spec.initProvider.issue) == (has(oldSelf.spec.forProvider.issue)
+            ? oldSelf.spec.forProvider.issue : oldSelf.spec.initProvider.issue))) ||
+            (!(has(oldSelf.spec.forProvider.issue) || (has(oldSelf.spec.initProvider)
+            && has(oldSelf.spec.initProvider.issue))) && (has(self.spec.forProvider.issue)
+            || (has(self.spec.initProvider) && has(self.spec.initProvider.issue))) &&
+            (has(self.spec.forProvider.issue) ? self.spec.forProvider.issue : self.spec.initProvider.issue)
+            == ''sigv4'' && has(oldSelf.status) && has(oldSelf.status.atProvider) &&
+            has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId)
+            > 0)'
     served: true
     storage: true
     subresources:

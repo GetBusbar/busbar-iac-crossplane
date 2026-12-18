@@ -28,6 +28,7 @@ type HookInitParameters struct {
 
 	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+	// +kubebuilder:validation:Enum=tap;gate
 	Kind *string `json:"kind,omitempty" tf:"kind,omitempty"`
 
 	// (String) Signed hook plugin name or alias installed on the gateway.
@@ -52,6 +53,7 @@ type HookInitParameters struct {
 
 	// content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	// Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+	// +kubebuilder:validation:Enum=no;ro;rw
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// hook settings as a JSON object string (<= 64KiB, <= 256 keys). Defaults to {}.
@@ -68,6 +70,7 @@ type HookInitParameters struct {
 
 	// identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	// Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+	// +kubebuilder:validation:Enum=no;ro
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -89,6 +92,7 @@ type HookObservation struct {
 
 	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
+	// +kubebuilder:validation:Enum=tap;gate
 	Kind *string `json:"kind,omitempty" tf:"kind,omitempty"`
 
 	// (String) Signed hook plugin name or alias installed on the gateway.
@@ -113,6 +117,7 @@ type HookObservation struct {
 
 	// content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	// Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
+	// +kubebuilder:validation:Enum=no;ro;rw
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -125,6 +130,7 @@ type HookObservation struct {
 
 	// identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	// Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
+	// +kubebuilder:validation:Enum=no;ro
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -150,6 +156,7 @@ type HookParameters struct {
 	// and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	// Transport contract: tap (fire-and-forget, non-blocking) or gate (blocking, may rewrite/reject). Immutable grant; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=tap;gate
 	Kind *string `json:"kind,omitempty" tf:"kind,omitempty"`
 
 	// (String) Signed hook plugin name or alias installed on the gateway.
@@ -180,6 +187,7 @@ type HookParameters struct {
 	// content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	// Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
 	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=no;ro;rw
 	Prompt *string `json:"prompt,omitempty" tf:"prompt,omitempty"`
 
 	// hook settings as a JSON object string (<= 64KiB, <= 256 keys). Defaults to {}.
@@ -200,6 +208,7 @@ type HookParameters struct {
 	// identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	// Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
 	// +kubebuilder:validation:Optional
+	// +kubebuilder:validation:Enum=no;ro
 	User *string `json:"user,omitempty" tf:"user,omitempty"`
 
 	// (String, Deprecated) Unsupported since busbar 1.5; use module and plugin settings.
@@ -209,6 +218,7 @@ type HookParameters struct {
 }
 
 // HookSpec defines the desired state of Hook
+// +kubebuilder:validation:XValidation:rule="!((has(self.forProvider.kind) ? self.forProvider.kind == 'tap' : (has(self.initProvider) && has(self.initProvider.kind) && self.initProvider.kind == 'tap')) && (has(self.forProvider.prompt) ? self.forProvider.prompt == 'rw' : (has(self.initProvider) && has(self.initProvider.prompt) && self.initProvider.prompt == 'rw')))",message="tap hooks cannot use prompt rw."
 // +kubebuilder:validation:XValidation:rule="has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? !has(self.initProvider.kind) && !has(self.initProvider.prompt) && !has(self.initProvider.user) : !has(oldSelf.initProvider.kind) && !has(oldSelf.initProvider.prompt) && !has(oldSelf.initProvider.user))",message="Initial immutable fields cannot be added or removed. Replace the managed resource to change them."
 type HookSpec struct {
 	v1.ResourceSpec `json:",inline"`

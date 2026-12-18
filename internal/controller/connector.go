@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -107,12 +108,16 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 		if err != nil {
 			return nil, err
 		}
-		upstream := upjet.NewConnector(kube, store, func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
+		providerVariants := collectProviderRedactionVariants(ts)
+		scopedStore := store.withProviderVariants(ts, providerVariants)
+		upstream := upjet.NewConnector(kube, scopedStore, func(context.Context, client.Client, xpresource.Managed) (terraform.Setup, error) {
 			return ts, nil
 		}, cfg, opts...)
 		external, err := upstream.Connect(ctx, mg)
 		if err != nil {
-			cleanupOrphanWorkspace(store, mg)
+			if rmErr := cleanupOrphanWorkspace(store, mg); rmErr != nil {
+				return nil, errors.Join(err, rmErr)
+			}
 			return nil, err
 		}
 		return &externalClient{
@@ -120,8 +125,8 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 			configuration:             cfg,
 			executor:                  clients.TerraformExecutor(ts.ClientMetadata[clients.NamespaceOwned]),
 			kube:                      kube,
-			store:                     store,
-			filter:                    terraformOutputFilter(ts),
+			store:                     scopedStore,
+			filter:                    newOutputFilter(providerVariants),
 			digestKey:                 sensitiveDigestKey(ts),
 			managementPoliciesEnabled: store.flags.Enabled(feature.EnableBetaManagementPolicies),
 		}, nil
@@ -130,7 +135,9 @@ func NewConnector(kube client.Client, store *WorkspaceStore, setup terraform.Set
 
 func hasCreateMarker(mg xpresource.Managed) bool {
 	ann := mg.GetAnnotations()
-	return ann[meta.AnnotationKeyExternalCreatePending] != "" || ann[meta.AnnotationKeyExternalCreateSucceeded] != ""
+	return ann[meta.AnnotationKeyExternalCreatePending] != "" ||
+		ann[meta.AnnotationKeyExternalCreateSucceeded] != "" ||
+		ann[createOutcomeUnknownAnnotation] != ""
 }
 
 // A deleted resource with no create attempt never reached the gateway, so its
@@ -181,14 +188,14 @@ type externalClient struct {
 // leaking on disk if the resource is deleted before its first successful Observe.
 // A workspace for an external name alone is rebuilt from that name on the next
 // Connect.
-func cleanupOrphanWorkspace(store *WorkspaceStore, mg xpresource.Managed) {
+func cleanupOrphanWorkspace(store *WorkspaceStore, mg xpresource.Managed) error {
 	if store == nil || mg == nil || mg.GetUID() == "" {
-		return
+		return nil
 	}
-	if len(mg.GetFinalizers()) != 0 || hasCreateMarker(mg) {
-		return
+	if slices.Contains(mg.GetFinalizers(), managed.FinalizerName) || hasCreateMarker(mg) {
+		return nil
 	}
-	_ = store.Remove(mg)
+	return store.Remove(mg)
 }
 
 // Use legacy deletion semantics when the management policies feature is disabled.
@@ -229,7 +236,9 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 	if meta.WasDeleted(mg) {
 		obs, err := e.observeDeletion(ctx, tr)
 		if err != nil {
-			cleanupOrphanWorkspace(e.store, mg)
+			if rmErr := cleanupOrphanWorkspace(e.store, mg); rmErr != nil {
+				return obs, errors.Join(err, rmErr)
+			}
 		}
 		return obs, err
 	}
@@ -238,7 +247,9 @@ func (e *externalClient) Observe(ctx context.Context, mg xpresource.Managed) (ma
 	}
 	obs, err := e.observeImport(ctx, tr)
 	if err != nil || !obs.ResourceExists {
-		cleanupOrphanWorkspace(e.store, mg)
+		if rmErr := cleanupOrphanWorkspace(e.store, mg); rmErr != nil {
+			return obs, errors.Join(err, rmErr)
+		}
 	}
 	return obs, err
 }
@@ -259,14 +270,16 @@ func (e *externalClient) observeManaged(ctx context.Context, mg xpresource.Manag
 	planned := mg.GetCondition(xpv1.TypeReady).Equal(xpv1.Available())
 	obs, err := e.ExternalClient.Observe(ctx, mg)
 	if err != nil {
-		cleanupOrphanWorkspace(e.store, mg)
+		if rmErr := cleanupOrphanWorkspace(e.store, mg); rmErr != nil {
+			return obs, errors.Join(err, rmErr)
+		}
 		return obs, err
 	}
 	if err := e.clearResolvedCreateUnknown(ctx, mg, obs); err != nil {
 		return obs, err
 	}
 	if planned && obs.ResourceExists && obs.ResourceUpToDate && !obs.ResourceLateInitialized {
-		if err := e.recordAppliedSensitiveDigest(ctx, mg); err != nil {
+		if err := e.recordAppliedSensitiveDigest(ctx, mg, false); err != nil {
 			return obs, err
 		}
 	}
@@ -445,7 +458,7 @@ func (e *externalClient) Create(ctx context.Context, mg xpresource.Managed) (man
 	if err != nil {
 		return creation, err
 	}
-	return creation, e.recordAppliedSensitiveDigest(ctx, mg)
+	return creation, e.recordAppliedSensitiveDigest(ctx, mg, true)
 }
 
 func clearWorkspaceExit(mg xpresource.Managed) {
@@ -473,10 +486,10 @@ func (e *externalClient) createVirtualKey(ctx context.Context, mg xpresource.Man
 		if errors.Is(err, errReservationChanged) {
 			published = nil
 		}
-		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, published)
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey connection Secret", err, published, creation.ConnectionDetails)
 	}
 	if err := e.persistMintedExternalName(ctx, preCreate, mg); err != nil {
-		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey external-name", err, reserved)
+		return managed.ExternalCreation{}, e.revokeUnpublishedKey(ctx, mg, "persist VirtualKey external-name", err, reserved, creation.ConnectionDetails)
 	}
 	return creation, nil
 }
@@ -566,18 +579,25 @@ var errReservationChanged = errors.New("connection Secret reservation changed be
 func (e *externalClient) publishMintedCredentials(ctx context.Context, mg xpresource.Managed, reserved *corev1.Secret, details managed.ConnectionDetails) error {
 	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
 	defer cancel()
-	err := e.persistConnectionSecret(publishCtx, reserved, details)
-	if !apierrors.IsConflict(err) {
-		return err
+	target := reserved
+	for attempt := range 3 {
+		err := e.persistConnectionSecret(publishCtx, target, details)
+		if !apierrors.IsConflict(err) {
+			return err
+		}
+		fresh := &corev1.Secret{}
+		if getErr := e.kube.Get(publishCtx, client.ObjectKeyFromObject(reserved), fresh); getErr != nil {
+			return fmt.Errorf("read reserved connection Secret after conflict: %w", getErr)
+		}
+		if !metav1.IsControlledBy(fresh, mg) || len(fresh.Data) != 0 || fresh.UID != reserved.UID {
+			return errReservationChanged
+		}
+		if attempt == 2 {
+			return err
+		}
+		target = fresh
 	}
-	fresh := &corev1.Secret{}
-	if err := e.kube.Get(publishCtx, client.ObjectKeyFromObject(reserved), fresh); err != nil {
-		return fmt.Errorf("read reserved connection Secret after conflict: %w", err)
-	}
-	if !metav1.IsControlledBy(fresh, mg) || len(fresh.Data) != 0 || fresh.UID != reserved.UID {
-		return errReservationChanged
-	}
-	return e.persistConnectionSecret(publishCtx, fresh, details)
+	return nil
 }
 
 func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *corev1.Secret, details managed.ConnectionDetails) error {
@@ -592,7 +612,7 @@ func (e *externalClient) persistConnectionSecret(ctx context.Context, reserved *
 	return e.kube.Patch(ctx, desired, patch)
 }
 
-func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, stage string, persistErr error, published *corev1.Secret) error {
+func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource.Managed, stage string, persistErr error, published *corev1.Secret, details managed.ConnectionDetails) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
 	tr, ok := mg.(resource.Terraformed)
@@ -613,7 +633,7 @@ func (e *externalClient) revokeUnpublishedKey(ctx context.Context, mg xpresource
 	}
 	var clearErr error
 	if published != nil {
-		clearErr = e.clearPublishedConnectionSecret(ctx, mg, published)
+		clearErr = e.clearPublishedConnectionSecret(ctx, mg, published, details)
 	}
 	return formatRevokedError(stage, persistErr, clearErr, restoreErr)
 }
@@ -635,16 +655,16 @@ func revocationFailed(stage string, persistErr, err error) error {
 	return fmt.Errorf("%s: %w; revocation failed (manual cleanup may be required): %w", stage, persistErr, err)
 }
 
-func (e *externalClient) clearPublishedConnectionSecret(ctx context.Context, mg xpresource.Managed, published *corev1.Secret) error {
-	if e.kube == nil {
+func (e *externalClient) clearPublishedConnectionSecret(ctx context.Context, mg xpresource.Managed, published *corev1.Secret, details managed.ConnectionDetails) error {
+	if e.kube == nil || len(details) == 0 {
 		return nil
 	}
 	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretClearTimeout)
 	defer cancel()
-	return e.patchEmptySecretOnce(clearCtx, mg, published, true)
+	return e.patchEmptySecretOnce(clearCtx, mg, published, details, true)
 }
 
-func (e *externalClient) patchEmptySecretOnce(ctx context.Context, mg xpresource.Managed, target *corev1.Secret, retryOnConflict bool) error {
+func (e *externalClient) patchEmptySecretOnce(ctx context.Context, mg xpresource.Managed, target *corev1.Secret, details managed.ConnectionDetails, retryOnConflict bool) error {
 	current := &corev1.Secret{}
 	if err := e.kube.Get(ctx, client.ObjectKeyFromObject(target), current); err != nil {
 		return client.IgnoreNotFound(err)
@@ -656,12 +676,24 @@ func (e *externalClient) patchEmptySecretOnce(ctx context.Context, mg xpresource
 		return nil
 	}
 	desired := current.DeepCopy()
-	desired.Data = nil
-	desired.StringData = nil
+	changed := false
+	for key, minted := range details {
+		if existing, ok := desired.Data[key]; ok && bytes.Equal(existing, minted) {
+			delete(desired.Data, key)
+			changed = true
+		}
+		if existing, ok := desired.StringData[key]; ok && existing == string(minted) {
+			delete(desired.StringData, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
 	patch := client.MergeFromWithOptions(current, client.MergeFromWithOptimisticLock{})
 	err := e.kube.Patch(ctx, desired, patch)
 	if retryOnConflict && apierrors.IsConflict(err) {
-		return e.patchEmptySecretOnce(ctx, mg, target, false)
+		return e.patchEmptySecretOnce(ctx, mg, target, details, false)
 	}
 	return err
 }
@@ -682,7 +714,7 @@ func (e *externalClient) Update(ctx context.Context, mg xpresource.Managed) (man
 	if err != nil {
 		return update, err
 	}
-	return update, e.recordAppliedSensitiveDigest(ctx, mg)
+	return update, e.recordAppliedSensitiveDigest(ctx, mg, false)
 }
 
 func sensitiveInputAttribute(kind string) string {
@@ -736,7 +768,7 @@ func sensitiveDigest(key []byte, value string) string {
 
 var unescapeTerraformLiteral = strings.NewReplacer("$${", "${", "%%{", "%{")
 
-func workspaceSensitiveDigest(mg xpresource.Managed, key []byte) (string, error) {
+func workspaceSensitiveDigest(mg xpresource.Managed, key []byte, allowIgnored bool) (string, error) {
 	tr, ok := mg.(resource.Terraformed)
 	if !ok || len(key) == 0 {
 		return "", nil
@@ -756,7 +788,11 @@ func workspaceSensitiveDigest(mg xpresource.Managed, key []byte) (string, error)
 	if err := json.Unmarshal(raw, &main); err != nil {
 		return "", errors.New("cannot decode Terraform workspace configuration")
 	}
-	value, ok := main.Resource[kind][terraformLabel(mg.GetName())][attribute].(string)
+	desired := main.Resource[kind][terraformLabel(mg.GetName())]
+	if !allowIgnored && lifecycleIgnoresAttribute(desired, attribute) {
+		return "", nil
+	}
+	value, ok := desired[attribute].(string)
 	if !ok {
 		return "", nil
 	}
@@ -765,8 +801,8 @@ func workspaceSensitiveDigest(mg xpresource.Managed, key []byte) (string, error)
 	return sensitiveDigest(key, unescapeTerraformLiteral.Replace(value)), nil
 }
 
-func (e *externalClient) recordAppliedSensitiveDigest(ctx context.Context, mg xpresource.Managed) error {
-	digest, err := workspaceSensitiveDigest(mg, e.digestKey)
+func (e *externalClient) recordAppliedSensitiveDigest(ctx context.Context, mg xpresource.Managed, allowIgnored bool) error {
+	digest, err := workspaceSensitiveDigest(mg, e.digestKey, allowIgnored)
 	if err != nil {
 		return fmt.Errorf("read applied sensitive input: %w", err)
 	}
@@ -882,15 +918,15 @@ func (e *externalClient) deleteInterruptedCreate(ctx context.Context, mg xpresou
 	if !hasCreateMarker(mg) || id == "" {
 		return managed.ExternalDelete{}, nil
 	}
-	meta.SetExternalName(mg, id)
+	if err := e.patchAnnotationsWithRetry(ctx, mg, map[string]string{meta.AnnotationKeyExternalName: id}); err != nil {
+		return managed.ExternalDelete{}, fmt.Errorf("persist recovered external name before deleting the recorded key: %w", err)
+	}
 	deletion, err := e.ExternalClient.Delete(ctx, mg)
 	if err != nil || mg.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
 		return deletion, err
 	}
-	// The external name is not persisted, so the destroyed state no longer
-	// proves the outcome; clear the marker that would otherwise block finalization.
-	if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation); err != nil {
-		return deletion, fmt.Errorf("clear %s annotation after deleting the recorded key: %w", createOutcomeUnknownAnnotation, err)
+	if err := e.deleteAnnotationsWithRetry(ctx, mg, createOutcomeUnknownAnnotation, meta.AnnotationKeyExternalName); err != nil {
+		return deletion, fmt.Errorf("clear %s and %s annotations after deleting the recorded key: %w", createOutcomeUnknownAnnotation, meta.AnnotationKeyExternalName, err)
 	}
 	return deletion, nil
 }

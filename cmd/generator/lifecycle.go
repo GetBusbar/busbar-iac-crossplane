@@ -54,6 +54,17 @@ func controllerReplacements() []replacement {
 	}
 }
 
+func gatedControllerReplacements(kind string) []replacement {
+	gvkName := map[string]string{
+		"config":     "Config",
+		"hook":       "Hook",
+		"virtualkey": "VirtualKey",
+	}[kind]
+	old := fmt.Sprintf("o.Options.Gate.Register(func() {\n\t\tif err := Setup(mgr, o); err != nil {\n\t\t\tmgr.GetLogger().Error(err, \"unable to setup reconciler\", \"gvk\", v1alpha1.%s_GroupVersionKind.String())\n\t\t}\n\t}, v1alpha1.%s_GroupVersionKind)\n\treturn nil", gvkName, gvkName)
+	next := fmt.Sprintf("return busbarcontroller.RegisterGatedSetup(mgr, o.Logger, o.Options.Gate, func() error {\n\t\treturn Setup(mgr, o)\n\t}, \"unable to setup reconciler\", v1alpha1.%s_GroupVersionKind)", gvkName)
+	return []replacement{{"zz_controller.go", old, next, 1}}
+}
+
 func namespacedHookControllerReplacements() []replacement {
 	return []replacement{
 		{"zz_controller.go", "managed.NewNameAsExternalName(mgr.GetClient())", "busbarcontroller.NewNamespacedHookExternalName(mgr.GetClient())", 1},
@@ -74,7 +85,17 @@ func lifecycleReplacements(scope string) []replacement {
 	replacements = append(replacements, immutableResource("VirtualKey", []string{"allowedPools", "expiresAt", "expiresIn", "issue", "labels", "name"}, scope)...)
 	const virtualKey = "type VirtualKey struct {"
 	replacements = append(replacements, replacement{virtualKeyTypes, virtualKey, virtualKeyIssueValidations() + "\n" + virtualKey, 1})
+	replacements = append(replacements, hookEnumValidations()...)
 	return append(replacements, immutableResource("Hook", []string{"kind", "prompt", "user"}, scope)...)
+}
+
+func hookEnumValidations() []replacement {
+	const hookTypes = "zz_hook_types.go"
+	return []replacement{
+		{hookTypes, "\tKind *string", "\t// +kubebuilder:validation:Enum=tap;gate\n\tKind *string", 3},
+		{hookTypes, "\tPrompt *string", "\t// +kubebuilder:validation:Enum=no;ro;rw\n\tPrompt *string", 3},
+		{hookTypes, "\tUser *string", "\t// +kubebuilder:validation:Enum=no;ro\n\tUser *string", 3},
+	}
 }
 
 func immutableResource(kind string, fields []string, scope string) []replacement {
@@ -93,7 +114,10 @@ func immutableResource(kind string, fields []string, scope string) []replacement
 	}
 	spec := validation("has(self.initProvider) == has(oldSelf.initProvider) || (has(self.initProvider) ? "+strings.Join(hasNew, " && ")+" : "+strings.Join(hasOld, " && ")+")", "Initial immutable fields cannot be added or removed. Replace the managed resource to change them.")
 	if kind == "VirtualKey" {
-		spec = connectionSecretValidation(scope) + "\n" + spec
+		spec = connectionSecretValidation(scope) + "\n" + virtualKeyExpiryValidation() + "\n" + spec
+	}
+	if kind == "Hook" {
+		spec = hookGrantCombinationValidation() + "\n" + spec
 	}
 	replacements := make([]replacement, 0, 4)
 	for _, suffix := range []string{"InitParameters", "Parameters", "Spec"} {
@@ -107,18 +131,38 @@ func immutableResource(kind string, fields []string, scope string) []replacement
 	return append(replacements, lateInitReplacement(lower, fields))
 }
 
+func virtualKeyExpiryValidation() string {
+	hasAt := "(has(self.forProvider.expiresAt) || (has(self.initProvider) && has(self.initProvider.expiresAt)))"
+	hasIn := "(has(self.forProvider.expiresIn) || (has(self.initProvider) && has(self.initProvider.expiresIn)))"
+	return validation("!("+hasAt+" && "+hasIn+")", "expiresAt and expiresIn are mutually exclusive.")
+}
+
+func hookGrantCombinationValidation() string {
+	kind := "(has(self.forProvider.kind) ? self.forProvider.kind == 'tap' : (has(self.initProvider) && has(self.initProvider.kind) && self.initProvider.kind == 'tap'))"
+	prompt := "(has(self.forProvider.prompt) ? self.forProvider.prompt == 'rw' : (has(self.initProvider) && has(self.initProvider.prompt) && self.initProvider.prompt == 'rw'))"
+	return validation("!("+kind+" && "+prompt+")", "tap hooks cannot use prompt rw.")
+}
+
 func virtualKeyIssueValidations() string {
 	const issued = "has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId) > 0"
 	const message = "issue is immutable. Replace the managed resource to change it."
+	previousFor := "has(oldSelf.spec.forProvider.issue)"
+	previousInit := "(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))"
+	noPriorIssue := "(!" + previousFor + " && !" + previousInit + ")"
 	forProvider := validation(
-		"(has(self.spec.forProvider.issue) == has(oldSelf.spec.forProvider.issue) && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue == oldSelf.spec.forProvider.issue)) || "+
-			"(!has(oldSelf.spec.forProvider.issue) && has(self.spec.forProvider.issue) && self.spec.forProvider.issue == 'sigv4' && "+issued+")", message)
+		"(has(self.spec.forProvider.issue) == "+previousFor+" && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue == oldSelf.spec.forProvider.issue)) || "+
+			"("+noPriorIssue+" && has(self.spec.forProvider.issue) && self.spec.forProvider.issue == 'sigv4' && "+issued+")", message)
 	current := "(has(self.spec.initProvider) && has(self.spec.initProvider.issue))"
-	previous := "(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue))"
 	initProvider := validation(
-		"("+current+" == "+previous+" && (!"+current+" || self.spec.initProvider.issue == oldSelf.spec.initProvider.issue)) || "+
-			"(!"+previous+" && "+current+" && self.spec.initProvider.issue == 'sigv4' && "+issued+")", message)
-	return forProvider + "\n" + initProvider
+		"("+current+" == "+previousInit+" && (!"+current+" || self.spec.initProvider.issue == oldSelf.spec.initProvider.issue)) || "+
+			"("+noPriorIssue+" && "+current+" && self.spec.initProvider.issue == 'sigv4' && "+issued+")", message)
+	hasCurrent := "(has(self.spec.forProvider.issue) || " + current + ")"
+	effectiveCurrent := "(has(self.spec.forProvider.issue) ? self.spec.forProvider.issue : self.spec.initProvider.issue)"
+	hasPrevious := "(" + previousFor + " || " + previousInit + ")"
+	effectivePrevious := "(has(oldSelf.spec.forProvider.issue) ? oldSelf.spec.forProvider.issue : oldSelf.spec.initProvider.issue)"
+	effective := validation(
+		"("+hasCurrent+" == "+hasPrevious+" && (!"+hasCurrent+" || "+effectiveCurrent+" == "+effectivePrevious+")) || (!"+hasPrevious+" && "+hasCurrent+" && "+effectiveCurrent+" == 'sigv4' && "+issued+")", message)
+	return forProvider + "\n" + initProvider + "\n" + effective
 }
 
 func validation(rule, message string) string {
