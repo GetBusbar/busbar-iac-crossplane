@@ -242,5 +242,7 @@ fn jobs_use_base_runner_tags_without_protected_suffix() {
         }
     }
     assert!(pipeline.contains(".native-check:\n  tags: [\"native\"]"));
-    assert!(pipeline.contains(".unix-check:\n  tags: [\"nix\"]"));
+    assert!(pipeline.contains("ci-pool-tags:\n  extends: .native-check"));
+    assert!(pipeline.contains("sh scripts/check-runner-tag.sh native"));
+    assert!(!pipeline.contains("tags: [\"nix\"]"));
 }

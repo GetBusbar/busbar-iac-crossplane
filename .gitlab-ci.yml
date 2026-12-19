@@ -29,9 +29,6 @@ variables:
 .native-check:
   tags: ["native"]
 
-.unix-check:
-  tags: ["nix"]
-
 # Each job checks the tags on its actual runner before running its workload.
 #
 # The Unix pool guard uses the same check as the native jobs.
@@ -75,11 +72,11 @@ ci-checks:
 
 # Check the running job's runner tag against the ref's isolation requirement.
 ci-pool-tags:
-  extends: .unix-check
+  extends: .native-check
   stage: check
   interruptible: true
   script:
-    - sh scripts/check-runner-tag.sh nix
+    - sh scripts/check-runner-tag.sh native
 
 include:
   - project: example-private/busbar-ci
