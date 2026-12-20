@@ -47,8 +47,7 @@ go-check:
   extends: [.go-setup, .trusted-go-cache, .native-check]
   stage: check
   variables:
-    DISPATCH_JOB_SIZE: M # native compile job: honest host RAM admission charge
-    GOFLAGS: "-p=4 -mod=readonly -modcacherw" # four packages at a time, inside M; modules only as go.sum pins them; a module cache the slot sweep can remove
+    GOFLAGS: "-p=4 -mod=readonly -modcacherw" # four packages at a time; modules only as go.sum pins them; a module cache the slot sweep can remove
   script:
     - test "$(awk -F':=' '/^GO_PROJECT[[:space:]]*:=/{gsub(/[[:space:]]/, "", $2); print $2; exit}' Makefile)" = "$(go list -m)"
     - bash scripts/check-go-format.sh
@@ -63,7 +62,6 @@ ci-checks:
   extends: .native-check
   stage: check
   variables:
-    DISPATCH_JOB_SIZE: S
     CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   script:
     - sh scripts/check-runner-tag.sh native
@@ -107,6 +105,6 @@ mirror:
   id_tokens:
     BUSBAR_REACH_ID_TOKEN: {aud: "https://iam.googleapis.com/projects/281421083798/locations/global/workloadIdentityPools/gitlab/providers/ci-vault-reach"}
     BUSBAR_BAO_ID_TOKEN: {aud: "https://vault.deploy.forge.example/v1/auth/gitlab-ci-kv"}
-  variables: {DISPATCH_REUSE: "off", GIT_DEPTH: "0", DISPATCH_JOB_SIZE: XL}
+  variables: {DISPATCH_REUSE: "off", GIT_DEPTH: "0"}
   script:
     - sh scripts/mirror.sh
