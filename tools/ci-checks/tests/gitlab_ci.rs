@@ -232,17 +232,55 @@ fn jobs_use_base_runner_tags_without_protected_suffix() {
     assert!(!pipeline.contains("protected-unix-guard.yml"));
     assert!(!repo().join(".gitlab/ci/protected-unix-guard.yml").exists());
     assert!(!pipeline.contains("BUSBAR_POOL_SUFFIX"));
-    for line in pipeline.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("tags:") {
-            assert!(
-                !trimmed.contains("-protected"),
-                "retired -protected runner tag found: {line}"
-            );
-        }
-    }
+    assert!(
+        uses_only_base_runner_tags(&pipeline),
+        "a job has no runner tag or a retired one"
+    );
     assert!(pipeline.contains(".native-check:\n  tags: [\"native\"]"));
     assert!(pipeline.contains("ci-pool-tags:\n  extends: .native-check"));
     assert!(pipeline.contains("sh scripts/check-runner-tag.sh native"));
-    assert!(!pipeline.contains("tags: [\"nix\"]"));
+}
+
+fn uses_only_base_runner_tags(yaml: &str) -> bool {
+    !yaml.contains("tags: [\"nix\"]")
+        && !yaml.lines().any(|line| {
+            let line = line.trim_start();
+            line.starts_with("tags:") && line.contains("-protected")
+        })
+}
+
+#[test]
+fn retired_runner_tags_are_rejected_in_every_yaml_style() {
+    for fixture in [
+        "job:\n  tags: [\"native-protected\"]\n",
+        "job:\n  tags: [native-protected]\n",
+        "job:\n  tags: [native, 'native-protected']\n",
+        "job:\n  tags: [\"nix\"]\n",
+        "job:\n  tags: ['nix']\n",
+        "job:\n  tags: [ nix ]\n",
+        "job:\n  tags:\n    - native-protected\n  stage: check\n",
+        "job:\n  tags:\n  - native\n  - \"native-protected\"\n  stage: check\n",
+        "job:\n  tags:\n    # the old pool\n    - nix\n",
+    ] {
+        assert!(
+            !uses_only_base_runner_tags(fixture),
+            "retired runner tag accepted:\n{fixture}"
+        );
+    }
+}
+
+#[test]
+fn base_runner_tags_are_accepted_in_every_yaml_style() {
+    for fixture in [
+        "job:\n  tags: [\"native\"]\n",
+        "job:\n  tags: [native]\n",
+        "job:\n  tags:\n    - native\n  script:\n    - echo nix\n",
+        "job:\n  tags:\n  - native # was native-protected\n  script:\n  - nix\n",
+        "job:\n  # tags: [\"native-protected\"]\n  tags: [native]\n",
+    ] {
+        assert!(
+            uses_only_base_runner_tags(fixture),
+            "base runner tag rejected:\n{fixture}"
+        );
+    }
 }

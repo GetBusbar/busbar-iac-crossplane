@@ -1,9 +1,12 @@
 package config
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	schemacel "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -15,6 +18,7 @@ const (
 	testExpiresAtSample    = "2027-01-01T00:00:00Z"
 	testHookTap            = "tap"
 	testHookGate           = "gate"
+	testPromptNo           = "no"
 	testPromptRO           = "ro"
 	testPromptRW           = "rw"
 )
@@ -105,6 +109,21 @@ func TestPackagedHookAdmissionAndEnums(t *testing.T) {
 				}
 			}
 
+			for branch, branchProps := range map[string]map[string]apiextensionsv1.JSONSchemaProps{
+				"spec.forProvider":  props.Properties["spec"].Properties[testForProvider].Properties,
+				"spec.initProvider": props.Properties["spec"].Properties[testInitProvider].Properties,
+				"status.atProvider": props.Properties["status"].Properties["atProvider"].Properties,
+			} {
+				for fieldName, want := range map[string][]string{
+					"prompt": {testPromptNo, testPromptRO, testPromptRW},
+					"user":   {testPromptNo, testPromptRO},
+				} {
+					t.Run(branch+"."+fieldName, func(t *testing.T) {
+						assertStringEnum(t, ptrProp(branchProps[fieldName]), want)
+					})
+				}
+			}
+
 			buildHook := func(forKind, forPrompt, initKind, initPrompt string) map[string]any {
 				forP := map[string]any{"module": "audit"}
 				if forKind != "" {
@@ -159,6 +178,33 @@ func TestPackagedHookAdmissionAndEnums(t *testing.T) {
 }
 
 func ptrProp[T any](v T) *T { return &v }
+
+// An unquoted no loads from YAML as the boolean false, so check both the
+// decoded enum entries and the values that schema validation admits.
+func assertStringEnum(t *testing.T, props *apiextensionsv1.JSONSchemaProps, want []string) {
+	t.Helper()
+	got := make([]string, 0, len(props.Enum))
+	for _, encoded := range props.Enum {
+		var value string
+		if err := json.Unmarshal(encoded.Raw, &value); err != nil {
+			t.Errorf("enum entry %s is not a string: %v", encoded.Raw, err)
+			continue
+		}
+		got = append(got, value)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("enum = %q; want %q", got, want)
+	}
+	v := admissionValidator(t, props)
+	for _, value := range want {
+		if errs := validation.ValidateCustomResource(field.NewPath("value"), value, v); len(errs) != 0 {
+			t.Errorf("rejected valid value %q: %v", value, errs)
+		}
+	}
+	if errs := validation.ValidateCustomResource(field.NewPath("value"), "admin", v); len(errs) == 0 {
+		t.Error("accepted an invalid value")
+	}
+}
 
 func TestPackagedVirtualKeyRejectsCrossBranchEffectiveIssueChange(t *testing.T) {
 	issued := map[string]any{"atProvider": map[string]any{"issuedPublicId": "AKIAEXAMPLE"}}
