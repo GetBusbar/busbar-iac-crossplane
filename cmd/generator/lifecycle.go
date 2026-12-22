@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -82,11 +83,17 @@ func lifecycleReplacements(scope string) []replacement {
 		{hookTypes, "revokes access by replacing the hook.", "revokes access; replace the managed resource to change it.", 12},
 		{hookTypes, "changing them replaces the hook", "replace the managed resource to change them", 1},
 	}
-	replacements = append(replacements, immutableResource("VirtualKey", []string{"allowedPools", "expiresAt", "expiresIn", "issue", "labels", "name"}, scope)...)
+	virtualKeyImmutable := []string{"allowedPools", "expiresAt", "expiresIn", "issue", "labels", "name"}
+	replacements = append(replacements, immutableResource("VirtualKey", virtualKeyImmutable, scope)...)
+	// Pinning an observed enabled=true would undo a later out-of-band disable, so
+	// late initialization skips enabled even though the field stays mutable.
+	replacements = append(replacements, lateInitReplacement("virtualkey", slices.Concat(virtualKeyImmutable, []string{"enabled"})))
 	const virtualKey = "type VirtualKey struct {"
 	replacements = append(replacements, replacement{virtualKeyTypes, virtualKey, virtualKeyIssueValidations() + "\n" + virtualKey, 1})
 	replacements = append(replacements, hookEnumValidations()...)
-	return append(replacements, immutableResource("Hook", []string{"kind", "prompt", "user"}, scope)...)
+	hookImmutable := []string{"kind", "prompt", "user"}
+	replacements = append(replacements, immutableResource("Hook", hookImmutable, scope)...)
+	return append(replacements, lateInitReplacement("hook", hookImmutable))
 }
 
 func hookEnumValidations() []replacement {
@@ -99,8 +106,7 @@ func hookEnumValidations() []replacement {
 }
 
 func immutableResource(kind string, fields []string, scope string) []replacement {
-	lower := strings.ToLower(kind)
-	file := "zz_" + lower + "_types.go"
+	file := "zz_" + strings.ToLower(kind) + "_types.go"
 	rules := make([]string, 0, len(fields))
 	hasNew, hasOld := make([]string, 0, len(fields)), make([]string, 0, len(fields))
 	for _, field := range fields {
@@ -119,7 +125,7 @@ func immutableResource(kind string, fields []string, scope string) []replacement
 	if kind == "Hook" {
 		spec = hookGrantCombinationValidation() + "\n" + spec
 	}
-	replacements := make([]replacement, 0, 4)
+	replacements := make([]replacement, 0, 3)
 	for _, suffix := range []string{"InitParameters", "Parameters", "Spec"} {
 		old := "type " + kind + suffix + " struct {"
 		markers := strings.Join(rules, "\n")
@@ -128,7 +134,7 @@ func immutableResource(kind string, fields []string, scope string) []replacement
 		}
 		replacements = append(replacements, replacement{file, old, markers + "\n" + old, 1})
 	}
-	return append(replacements, lateInitReplacement(lower, fields))
+	return replacements
 }
 
 func virtualKeyExpiryValidation() string {

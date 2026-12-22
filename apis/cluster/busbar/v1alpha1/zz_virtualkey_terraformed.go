@@ -180,6 +180,7 @@ func (tr *VirtualKey) LateInitialize(attrs []byte) (bool, error) {
 		resource.WithNameFilter("Issue"),
 		resource.WithNameFilter("Labels"),
 		resource.WithNameFilter("Name"),
+		resource.WithNameFilter("Enabled"),
 	}
 
 	li := resource.NewGenericLateInitializer(opts...)
