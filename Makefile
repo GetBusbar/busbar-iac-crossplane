@@ -112,6 +112,13 @@ build.init: $(UP) $(CROSSPLANE_CLI) check-terraform-version
 # ====================================================================================
 # Setup Terraform for fetching provider schema
 TERRAFORM := $(TOOLS_HOST_DIR)/terraform-$(TERRAFORM_VERSION)
+# SHA-256 of the Terraform 1.5.7 archives, from HashiCorp's signed
+# terraform_1.5.7_SHA256SUMS. Update these together with TERRAFORM_VERSION and the
+# digests in cluster/images/provider-busbar/Dockerfile; any other version fails.
+TERRAFORM_SHA256_darwin_amd64 := b310ec0e626e9799000cfc8e30247cd827cf7f8030c8e0400257c7f111e93537
+TERRAFORM_SHA256_darwin_arm64 := db7c33eb1a446b73a443e2c55b532845f7b70cd56100bec4c96f15cfab5f50cb
+TERRAFORM_SHA256_linux_amd64 := c0ed7bc32ee52ae255af9982c8c88a7a4c610485cf1d55feeb037eab75fa082c
+TERRAFORM_SHA256_linux_arm64 := f4b4ad7c6b6088960a667e34495cae490fb072947a9ff266bf5929f5333565e4
 TERRAFORM_WORKDIR := $(abspath $(WORK_DIR)/terraform)
 export TERRAFORM_PROVIDER_SCHEMA := $(TERRAFORM_WORKDIR)/provider-schema.json
 export TERRAFORM_PROVIDER_WORKDIR := $(abspath $(WORK_DIR)/$(TERRAFORM_PROVIDER_SOURCE))
@@ -128,6 +135,8 @@ $(TERRAFORM): check-terraform-version
 	@rm -rf $(TOOLS_HOST_DIR)/tmp-terraform
 	@mkdir -p $(TOOLS_HOST_DIR)/tmp-terraform
 	@curl -fsSL https://releases.hashicorp.com/terraform/$(TERRAFORM_VERSION)/terraform_$(TERRAFORM_VERSION)_$(SAFEHOST_PLATFORM).zip -o $(TOOLS_HOST_DIR)/tmp-terraform/terraform.zip
+	@test -n "$(TERRAFORM_SHA256_$(SAFEHOST_PLATFORM))" || { echo "no pinned SHA-256 for terraform $(TERRAFORM_VERSION) on $(SAFEHOST_PLATFORM)" >&2; exit 1; }
+	@printf '%s  %s\n' "$(TERRAFORM_SHA256_$(SAFEHOST_PLATFORM))" "$(TOOLS_HOST_DIR)/tmp-terraform/terraform.zip" | shasum -a 256 -c -
 	@unzip $(TOOLS_HOST_DIR)/tmp-terraform/terraform.zip -d $(TOOLS_HOST_DIR)/tmp-terraform
 	@mv $(TOOLS_HOST_DIR)/tmp-terraform/terraform $(TERRAFORM)
 	@rm -fr $(TOOLS_HOST_DIR)/tmp-terraform

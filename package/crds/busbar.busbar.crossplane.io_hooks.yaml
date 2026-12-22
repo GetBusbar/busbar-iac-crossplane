@@ -127,7 +127,7 @@ spec:
                       content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                       Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                     enum:
-                    - no
+                    - "no"
                     - ro
                     - rw
                     type: string
@@ -165,7 +165,7 @@ spec:
                       identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                       Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                     enum:
-                    - no
+                    - "no"
                     - ro
                     type: string
                   webhook:
@@ -250,7 +250,7 @@ spec:
                       content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                       Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                     enum:
-                    - no
+                    - "no"
                     - ro
                     - rw
                     type: string
@@ -288,7 +288,7 @@ spec:
                       identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                       Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                     enum:
-                    - no
+                    - "no"
                     - ro
                     type: string
                   webhook:
@@ -474,7 +474,7 @@ spec:
                       content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                       Prompt-content access grant: no, ro, or rw. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it. (rw is invalid on a tap.)
                     enum:
-                    - no
+                    - "no"
                     - ro
                     - rw
                     type: string
@@ -493,7 +493,7 @@ spec:
                       identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                       Caller-identity access grant: no or ro. Defaults to no on creation. Omitting it on an existing hook preserves its current grant. Replace the managed resource to change the grant. Explicitly setting no on a hook with access revokes access; replace the managed resource to change it.
                     enum:
-                    - no
+                    - "no"
                     - ro
                     type: string
                   webhook:

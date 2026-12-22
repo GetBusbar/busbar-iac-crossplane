@@ -152,6 +152,7 @@ If the detached `terraform apply` itself runs out of time, the gateway may have 
 - **Hooks:** the legacy `webhook` and `socket` fields are unsupported. Hooks must reference a signed hook plugin installed on the gateway through `module`.
 - **Applied sensitive-input digests:** `busbar.crossplane.io/applied-sensitive-sha256` now holds an HMAC-SHA256 keyed by the admin credentials, not a plain SHA-256 of the Secret value. After the upgrade, or after rotating the admin token or client key, each Hook and Config re-applies its Secret-backed input once, the next time its workspace is rebuilt (for example after a provider restart), and records the new digest.
 - **Namespaced ProviderConfig Secret namespace:** a `spec.credentials.secretRef.namespace` that differs from the ProviderConfig's own namespace is now rejected instead of silently ignored. Set it to the ProviderConfig's namespace.
+- **VirtualKey `enabled`:** the provider no longer copies the observed `enabled` value into `spec.forProvider`, so a key disabled directly on the gateway stays disabled. Earlier versions may already have written `enabled: true` to existing VirtualKeys, and that value still re-enables the key. Remove `spec.forProvider.enabled` from each VirtualKey where you did not set it on purpose.
 
 ## Building & Testing
 

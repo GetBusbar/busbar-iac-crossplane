@@ -232,17 +232,99 @@ fn jobs_use_base_runner_tags_without_protected_suffix() {
     assert!(!pipeline.contains("protected-unix-guard.yml"));
     assert!(!repo().join(".gitlab/ci/protected-unix-guard.yml").exists());
     assert!(!pipeline.contains("BUSBAR_POOL_SUFFIX"));
-    for line in pipeline.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("tags:") {
-            assert!(
-                !trimmed.contains("-protected"),
-                "retired -protected runner tag found: {line}"
-            );
-        }
-    }
+    assert!(
+        uses_only_base_runner_tags(&pipeline),
+        "a job has no runner tag or a retired one"
+    );
     assert!(pipeline.contains(".native-check:\n  tags: [\"native\"]"));
     assert!(pipeline.contains("ci-pool-tags:\n  extends: .native-check"));
     assert!(pipeline.contains("sh scripts/check-runner-tag.sh native"));
-    assert!(!pipeline.contains("tags: [\"nix\"]"));
+}
+
+/// Every runner tag the pipeline sets, from inline (`tags: [a, b]`) and block (`- a`) lists.
+fn runner_tags(yaml: &str) -> Vec<String> {
+    let clean = |tag: &str| tag.trim().trim_matches(['\'', '"']).to_string();
+    let mut tags = Vec::new();
+    let mut lines = yaml_lines(yaml).peekable();
+    while let Some((indent, line)) = lines.next() {
+        let Some(value) = line.strip_prefix("tags:").map(str::trim) else {
+            continue;
+        };
+        if value.is_empty() {
+            while let Some((_, item)) = lines
+                .next_if(|(item_indent, item)| *item_indent >= indent && item.starts_with("- "))
+            {
+                tags.push(clean(&item[2..]));
+            }
+        } else {
+            let items = value.trim_start_matches('[').trim_end_matches(']');
+            tags.extend(items.split(',').map(clean).filter(|tag| !tag.is_empty()));
+        }
+    }
+    tags
+}
+
+fn uses_only_base_runner_tags(yaml: &str) -> bool {
+    let tags = runner_tags(yaml);
+    !tags.is_empty()
+        && tags
+            .iter()
+            .all(|tag| !tag.ends_with("-protected") && tag != "nix")
+}
+
+#[test]
+fn runner_tags_reads_inline_and_block_lists() {
+    for (fixture, expected) in [
+        (
+            "job:\n  tags: [native, \"big\", 'mac']\n",
+            vec!["native", "big", "mac"],
+        ),
+        (
+            "job:\n  tags:\n    - native\n    - \"big\"\n  script:\n    - echo\n",
+            vec!["native", "big"],
+        ),
+        (
+            "job:\n  tags:\n  - native\n  script:\n  - echo\nnext:\n  tags: [big]\n",
+            vec!["native", "big"],
+        ),
+        ("job:\n  # tags: [nix]\n  stage: check\n", vec![]),
+    ] {
+        assert_eq!(runner_tags(fixture), expected, "{fixture}");
+    }
+}
+
+#[test]
+fn retired_runner_tags_are_rejected_in_every_yaml_style() {
+    for fixture in [
+        "job:\n  tags: [\"native-protected\"]\n",
+        "job:\n  tags: [native-protected]\n",
+        "job:\n  tags: [native, 'native-protected']\n",
+        "job:\n  tags: [\"nix\"]\n",
+        "job:\n  tags: ['nix']\n",
+        "job:\n  tags: [ nix ]\n",
+        "job:\n  tags:\n    - native-protected\n  stage: check\n",
+        "job:\n  tags:\n  - native\n  - \"native-protected\"\n  stage: check\n",
+        "job:\n  tags:\n    # the old pool\n    - nix\n",
+    ] {
+        assert!(
+            !uses_only_base_runner_tags(fixture),
+            "retired runner tag accepted:\n{fixture}"
+        );
+    }
+}
+
+#[test]
+fn base_runner_tags_are_accepted_in_every_yaml_style() {
+    for fixture in [
+        "job:\n  tags: [\"native\"]\n",
+        "job:\n  tags: [native]\n",
+        "job:\n  tags:\n    - native\n  script:\n    - echo nix\n",
+        "job:\n  tags:\n  - native # was native-protected\n  script:\n  - nix\n",
+        "job:\n  # tags: [\"native-protected\"]\n  tags: [native]\n",
+    ] {
+        assert!(
+            uses_only_base_runner_tags(fixture),
+            "base runner tag rejected:\n{fixture}"
+        );
+    }
 }

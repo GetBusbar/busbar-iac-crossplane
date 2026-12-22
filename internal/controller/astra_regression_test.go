@@ -94,7 +94,8 @@ func TestPublishMintedCredentialsConflictRevalidatesAndRollbackPreservesOtherKey
 	reserved.Annotations = nil
 	kube2 := fake.NewClientBuilder().WithScheme(scheme).WithObjects(reserved).Build()
 	ext2 := &externalClient{kube: kube2}
-	if err := ext2.clearPublishedConnectionSecret(t.Context(), key, reserved, minted); err != nil {
+	rollback := managed.ConnectionDetails{credentialToken: []byte("secret-value"), "modified": []byte("minted-value")}
+	if err := ext2.clearPublishedConnectionSecret(t.Context(), key, reserved, rollback); err != nil {
 		t.Fatalf("clearPublishedConnectionSecret = %v", err)
 	}
 	after := &corev1.Secret{}
@@ -105,7 +106,22 @@ func TestPublishMintedCredentialsConflictRevalidatesAndRollbackPreservesOtherKey
 		t.Fatal("minted token key should have been removed during rollback")
 	}
 	if string(after.Data["other"]) != "do-not-delete" || string(after.Data["modified"]) != "different" {
-		t.Fatalf("rollback unexpectedly altered non-minted keys: %#v", after.Data)
+		t.Fatalf("rollback altered an unrelated key or a minted key that another writer replaced: %#v", after.Data)
+	}
+
+	// A token that another writer replaced after minting must survive rollback.
+	reserved.Data = map[string][]byte{credentialToken: []byte("replacement")}
+	kube3 := fake.NewClientBuilder().WithScheme(scheme).WithObjects(reserved).Build()
+	ext3 := &externalClient{kube: kube3}
+	if err := ext3.clearPublishedConnectionSecret(t.Context(), key, reserved, rollback); err != nil {
+		t.Fatalf("clearPublishedConnectionSecret with a replaced token = %v", err)
+	}
+	replaced := &corev1.Secret{}
+	if err := kube3.Get(t.Context(), client.ObjectKeyFromObject(reserved), replaced); err != nil {
+		t.Fatal(err)
+	}
+	if string(replaced.Data[credentialToken]) != "replacement" {
+		t.Fatalf("rollback altered a replaced token: %#v", replaced.Data)
 	}
 }
 
@@ -313,8 +329,8 @@ func TestRegisterGatedSetupPropagatesSetupError(t *testing.T) {
 	}
 }
 
-// L1: unrelated finalizers do not suppress orphan cleanup, and store.Remove errors are returned.
-func TestCleanupOrphanWorkspaceIgnoresForeignFinalizersAndReturnsRemoveError(t *testing.T) {
+// L1: unrelated finalizers do not suppress orphan cleanup.
+func TestCleanupOrphanWorkspaceIgnoresForeignFinalizers(t *testing.T) {
 	key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{
 		Name: "vk-l1", Namespace: testTeamANamespace, UID: uuid.NewUUID(),
 		Finalizers: []string{"custom.example.com/keep"},
@@ -330,6 +346,60 @@ func TestCleanupOrphanWorkspaceIgnoresForeignFinalizersAndReturnsRemoveError(t *
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected orphan workspace dir removed despite foreign finalizer, stat err = %v", err)
 	}
+}
+
+// L1: a workspace that cannot be removed is reported by cleanup and joined to the Observe error.
+func TestCleanupOrphanWorkspaceReturnsRemoveError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	store := NewWorkspaceStore(logging.NewNopLogger(), &feature.Flags{})
+	unremovable := func(t *testing.T, name string) (*namespaced.VirtualKey, string) {
+		t.Helper()
+		key := &namespaced.VirtualKey{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: testTeamANamespace, UID: uuid.NewUUID(),
+		}}
+		dir := workspaceDir(key)
+		locked := filepath.Join(dir, "locked")
+		if err := os.MkdirAll(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		return key, dir
+	}
+
+	t.Run("cleanup", func(t *testing.T) {
+		key, dir := unremovable(t, "vk-l1-cleanup")
+		if err := cleanupOrphanWorkspace(store, key); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("cleanupOrphanWorkspace = %v, want os.ErrPermission", err)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("workspace dir should remain after a failed removal, stat err = %v", err)
+		}
+	})
+	t.Run("observe", func(t *testing.T) {
+		key, _ := unremovable(t, "vk-l1-observe")
+		observeErr := errors.New("observe failed")
+		ext := &externalClient{
+			store:                     store,
+			managementPoliciesEnabled: true,
+			ExternalClient: managed.ExternalClientFns{
+				ObserveFn: func(context.Context, xpresource.Managed) (managed.ExternalObservation, error) {
+					return managed.ExternalObservation{}, observeErr
+				},
+			},
+		}
+		if _, err := ext.Observe(t.Context(), key); !errors.Is(err, observeErr) || !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("Observe = %v, want the observe error joined with os.ErrPermission", err)
+		}
+	})
 }
 
 // L3: extendRedactionVariants skips redundant escaped variant when escaped == literal.

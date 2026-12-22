@@ -189,3 +189,124 @@ fn tool_archive_pruning_preserves_module_downloads() {
     }
     assert!(fixture.0.join(".cache/go/ci-tools/unrelated.zip").exists());
 }
+
+fn terraform_recipe(makefile: &str) -> Vec<&str> {
+    makefile
+        .lines()
+        .skip_while(|line| !line.starts_with("$(TERRAFORM):"))
+        .skip(1)
+        .take_while(|line| line.starts_with('\t'))
+        .collect()
+}
+
+/// The value a Makefile variable or a Dockerfile ARG called `name` is set to.
+fn assigned<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let line = line.strip_prefix("ARG ").unwrap_or(line);
+        let (key, value) = line.split_once('=')?;
+        (key.trim_end_matches([':', '?', ' ']) == name).then(|| value.trim())
+    })
+}
+
+#[test]
+fn host_terraform_is_checked_between_download_and_unpack() {
+    let makefile = repo_file("Makefile");
+    let recipe = terraform_recipe(&makefile);
+    let position = |needle: &str| recipe.iter().position(|line| line.contains(needle));
+    let download = position("curl ").expect("the recipe does not download Terraform");
+    let unpack = position("unzip ").expect("the recipe does not unpack Terraform");
+    let check = position("shasum -a 256 -c").expect("the recipe does not check a SHA-256");
+    assert!(
+        download < check && check < unpack,
+        "the SHA-256 check is not between the download and the unpack"
+    );
+}
+
+#[test]
+fn host_terraform_digests_are_pinned_for_every_platform() {
+    let makefile = repo_file("Makefile");
+    for platform in ["darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64"] {
+        let pin = assigned(&makefile, &format!("TERRAFORM_SHA256_{platform}"))
+            .unwrap_or_else(|| panic!("no Terraform digest for {platform}"));
+        assert!(
+            pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{platform} pin is not a SHA-256 digest: {pin}"
+        );
+    }
+    let dockerfile = repo_file("cluster/images/provider-busbar/Dockerfile");
+    for (host, image) in [
+        ("linux_amd64", "LINUX_AMD64"),
+        ("linux_arm64", "LINUX_ARM64"),
+    ] {
+        let expected = assigned(&dockerfile, &format!("TERRAFORM_SHA256_{image}"));
+        assert!(expected.is_some(), "the Dockerfile has no {image} pin");
+        assert_eq!(
+            assigned(&makefile, &format!("TERRAFORM_SHA256_{host}")),
+            expected,
+            "the Makefile and the Dockerfile pin different {host} archives"
+        );
+    }
+}
+
+/// Runs the real Makefile recipe with stubbed downloads. The downloaded archive is the text "bogus zip".
+fn install_terraform(fixture: &Fixture, make_args: &str) -> Output {
+    fixture.write("Makefile", &repo_file("Makefile"));
+    fixture.executable(
+        "bin/curl",
+        r#"#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -o ]; then printf 'bogus zip' > "$2"; exit 0; fi
+    shift
+done
+exit 1
+"#,
+    );
+    fixture.executable(
+        "bin/unzip",
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$TMPDIR/unzip-calls"
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -d ]; then printf 'terraform\n' > "$2/terraform"; exit 0; fi
+    shift
+done
+exit 1
+"#,
+    );
+    let command = format!(
+        "make -f Makefile TERRAFORM_VERSION=1.5.7 TOOLS_HOST_DIR=\"$TMPDIR/tools\" INFO=true OK=true {make_args} \"$TMPDIR/tools/terraform-1.5.7\""
+    );
+    fixture.run(&["-ec", &command])
+}
+
+#[test]
+fn host_terraform_without_a_matching_digest_is_never_unpacked() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for (name, make_args) in [
+        ("terraform-mismatch", "SAFEHOST_PLATFORM=linux_amd64"),
+        ("terraform-unpinned", "SAFEHOST_PLATFORM=plan9_amd64"),
+    ] {
+        let fixture = Fixture::new(name);
+        let output = install_terraform(&fixture, make_args);
+        assert!(!output.status.success(), "{name}: {output:?}");
+        assert!(
+            !fixture.0.join("unzip-calls").exists(),
+            "{name}: an unverified archive was unpacked"
+        );
+        assert!(
+            !fixture.0.join("tools/terraform-1.5.7").exists(),
+            "{name}: an unverified binary was installed"
+        );
+    }
+}
+
+#[test]
+fn host_terraform_with_the_pinned_digest_is_installed() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new("terraform-match");
+    let output = install_terraform(
+        &fixture,
+        "SAFEHOST_PLATFORM=linux_amd64 TERRAFORM_SHA256_linux_amd64=1788fc95eba097d6b2320c11995d41703259ff591431f37e41d60990a1e16bf8",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(fixture.0.join("tools/terraform-1.5.7").exists());
+}

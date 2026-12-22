@@ -183,6 +183,34 @@ func TestVirtualKeyPoolsLateInitializePreservesExplicitEmpty(t *testing.T) {
 	}
 }
 
+// Pinning an observed enabled=true into spec would make a later out-of-band
+// disable look like drift, and the next reconcile would re-enable the key.
+func TestVirtualKeyLateInitializeLeavesEnabledToTheUser(t *testing.T) {
+	for scope, factory := range virtualKeyPoolFactories {
+		for _, tc := range []struct{ name, forProvider, observed, want string }{
+			{"omitted", `{}`, `{"enabled":true}`, ""},
+			{"explicitTrue", `{"enabled":true}`, `{"enabled":false}`, "true"},
+			{"explicitFalse", `{"enabled":false}`, `{"enabled":true}`, "false"},
+		} {
+			t.Run(scope+"/"+tc.name, func(t *testing.T) {
+				key := decodeVirtualKeyPools(t, factory, fmt.Sprintf(`{"spec":{"forProvider":%s}}`, tc.forProvider))
+				changed, err := key.LateInitialize([]byte(tc.observed))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed {
+					t.Error("LateInitialize reported a spec change")
+				}
+				values, err := key.GetParameters()
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertPoolValue(t, values, "enabled", tc.want)
+			})
+		}
+	}
+}
+
 // A full-object update, such as adding a finalizer, must re-send an explicit
 // empty labels map or the CEL immutability rule rejects the update.
 func TestVirtualKeyEmptyLabelsSurviveFullUpdate(t *testing.T) {

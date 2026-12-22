@@ -423,7 +423,7 @@ spec:
           rule: (has(self.spec.forProvider.issue) == has(oldSelf.spec.forProvider.issue)
             && (!has(self.spec.forProvider.issue) || self.spec.forProvider.issue ==
             oldSelf.spec.forProvider.issue)) || ((!has(oldSelf.spec.forProvider.issue)
-            && !(has(self.spec.initProvider) && has(self.spec.initProvider.issue)))
+            && !(has(oldSelf.spec.initProvider) && has(oldSelf.spec.initProvider.issue)))
             && has(self.spec.forProvider.issue) && self.spec.forProvider.issue ==
             'sigv4' && has(oldSelf.status) && has(oldSelf.status.atProvider) && has(oldSelf.status.atProvider.issuedPublicId)
             && size(oldSelf.status.atProvider.issuedPublicId) > 0)
@@ -445,13 +445,13 @@ spec:
             && (!(has(self.spec.forProvider.issue) || (has(self.spec.initProvider)
             && has(self.spec.initProvider.issue))) || (has(self.spec.forProvider.issue)
             ? self.spec.forProvider.issue : self.spec.initProvider.issue) == (has(oldSelf.spec.forProvider.issue)
-            ? oldSelf.spec.forProvider.issue : oldSelf.spec.initProvider.issue))) ||
-            (!(has(oldSelf.spec.forProvider.issue) || (has(oldSelf.spec.initProvider)
+            ? oldSelf.spec.forProvider.issue : oldSelf.spec.initProvider.issue)))
+            || (!(has(oldSelf.spec.forProvider.issue) || (has(oldSelf.spec.initProvider)
             && has(oldSelf.spec.initProvider.issue))) && (has(self.spec.forProvider.issue)
-            || (has(self.spec.initProvider) && has(self.spec.initProvider.issue))) &&
-            (has(self.spec.forProvider.issue) ? self.spec.forProvider.issue : self.spec.initProvider.issue)
-            == ''sigv4'' && has(oldSelf.status) && has(oldSelf.status.atProvider) &&
-            has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId)
+            || (has(self.spec.initProvider) && has(self.spec.initProvider.issue)))
+            && (has(self.spec.forProvider.issue) ? self.spec.forProvider.issue : self.spec.initProvider.issue)
+            == ''sigv4'' && has(oldSelf.status) && has(oldSelf.status.atProvider)
+            && has(oldSelf.status.atProvider.issuedPublicId) && size(oldSelf.status.atProvider.issuedPublicId)
             > 0)'
     served: true
     storage: true
