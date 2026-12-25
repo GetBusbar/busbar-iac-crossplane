@@ -294,7 +294,7 @@ func (e *externalClient) observeDeletion(ctx context.Context, tr resource.Terraf
 	if stateMatchesIdentity(state, tr) || (meta.GetExternalName(tr) == "" && hasCreateMarker(tr) && stateIdentity(state, tr.GetTerraformResourceType()) != "") {
 		return managed.ExternalObservation{ResourceExists: true, ResourceUpToDate: true}, nil
 	}
-	if meta.GetExternalName(tr) == "" && tr.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
+	if tr.GetAnnotations()[createOutcomeUnknownAnnotation] != "" {
 		return managed.ExternalObservation{}, errCreateOutcomeUnknown
 	}
 	// Import reloads the external object by its recorded ID. Repeating this

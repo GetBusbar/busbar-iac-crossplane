@@ -1,5 +1,5 @@
-ARG TERRAFORM_PROVIDER_GO_VERSION=1.26.11
-FROM --platform=$BUILDPLATFORM golang:${TERRAFORM_PROVIDER_GO_VERSION}-alpine AS terraform-provider-build
+ARG TERRAFORM_PROVIDER_GO_VERSION=1.26.12
+FROM --platform=$BUILDPLATFORM golang:${TERRAFORM_PROVIDER_GO_VERSION}-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS terraform-provider-build
 
 ARG TERRAFORM_PROVIDER_GO_VERSION
 ARG TARGETOS
@@ -15,7 +15,7 @@ RUN GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
 
 # Unpack Terraform in its own stage so the release archive never lands in a
 # layer of the runtime image.
-FROM --platform=$BUILDPLATFORM alpine:3.23.4 AS terraform-download
+FROM --platform=$BUILDPLATFORM alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11 AS terraform-download
 
 ARG TERRAFORM_VERSION
 ARG TARGETOS
@@ -35,7 +35,7 @@ RUN set -eu \
   && unzip /tmp/terraform.zip terraform -d /out \
   && chmod 0755 /out/terraform
 
-FROM alpine:3.23.4
+FROM alpine:3.23.4@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11
 RUN apk --no-cache add ca-certificates bash tini
 
 ARG TARGETOS
