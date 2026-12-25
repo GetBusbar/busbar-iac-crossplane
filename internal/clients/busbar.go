@@ -499,20 +499,30 @@ func isValidHostname(host string) bool {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {
-		if len(label) == 0 || len(label) > 63 {
+		if !isValidHostnameLabel(label) {
 			return false
-		}
-		if label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+func isValidHostnameLabel(label string) bool {
+	if len(label) == 0 || len(label) > 63 {
+		return false
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		if !isHostnameChar(label[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isHostnameChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
 }
 
 func isPermittedNamespacedURL(parsed *url.URL) bool {
