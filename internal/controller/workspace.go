@@ -425,6 +425,11 @@ func prepareState(ctx context.Context, producer *terraform.FileProducer, origina
 		return err
 	}
 	if canReuseState(state, tr, externalName) {
+		if externalName != "" && tr.GetAnnotations()[createOutcomeUnknownAnnotation] == "" {
+			if err := clearRecoveredTaint(path, state); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	state = tfjson.NewStateV4()
@@ -497,6 +502,29 @@ func joinStateCleanupError(err error, path string) error {
 func canReuseState(state *tfjson.StateV4, tr resource.Terraformed, externalName string) bool {
 	id := stateIdentity(state, tr.GetTerraformResourceType())
 	return id != "" && (id == externalName || (externalName == "" && (!meta.WasDeleted(tr) || hasCreateMarker(tr))))
+}
+
+// clearRecoveredTaint removes Terraform's tainted status from a reused state
+// once the resource has a confirmed external name and no unknown create outcome.
+// Without this, upjet's prevent_destroy blocks every subsequent plan on a
+// recovered create.
+func clearRecoveredTaint(path string, state *tfjson.StateV4) error {
+	if state == nil {
+		return nil
+	}
+	changed := false
+	for i := range state.Resources {
+		for j := range state.Resources[i].Instances {
+			if state.Resources[i].Instances[j].Status == "tainted" {
+				state.Resources[i].Instances[j].Status = ""
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeJSON(path, state)
 }
 
 func repairReconstructedState(path string, producer *terraform.FileProducer) error {

@@ -8,7 +8,7 @@
 go_version=$(sed -n 's/^go \([0-9][0-9.]*\)$/\1/p' go.mod)
 lint_version=$(sed -n 's/^GOLANGCILINT_VERSION ?= \([0-9][0-9.]*\)$/\1/p' Makefile)
 case "$go_version" in
-  1.26.11) go_sha256=e3a42e67a7a8acf450ebada2b074c7ca863000ca514907b7185b45e8f5cdff57 ;;
+  1.26.12) go_sha256=8b4ad658d0e26c675a8ea1577dd19720e0abaa71d1b74745fb780e271889674d ;;
   *) echo "scripts/ci-go-setup.sh: no sha256 pin for go${go_version:-?} darwin-arm64 (go.mod); add one" >&2; return 1 ;;
 esac
 case "$lint_version" in

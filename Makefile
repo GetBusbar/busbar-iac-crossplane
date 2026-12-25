@@ -21,8 +21,8 @@ export TERRAFORM_PROVIDER_REPO ?= https://github.com/GetBusbar/terraform-provide
 # (CheckRedirect returns http.ErrUseLastResponse): Go bypasses HTTP(S)_PROXY for
 # loopback targets, so a followed redirect could skip the egress proxy.
 # Re-verify this whenever the ref changes.
-export TERRAFORM_PROVIDER_REF ?= d0d57c8c52c033755857e2f9b2595590f1eb6fbc
-export TERRAFORM_PROVIDER_GO_VERSION ?= 1.26.11
+export TERRAFORM_PROVIDER_REF ?= 928cf3ebfbebd99df79bb33230e8a0a90f22906b
+export TERRAFORM_PROVIDER_GO_VERSION ?= 1.26.12
 export TERRAFORM_PROVIDER_VERSION ?= 0.1.0
 export TERRAFORM_NATIVE_PROVIDER_BINARY ?= terraform-provider-busbar_v$(TERRAFORM_PROVIDER_VERSION)
 export TERRAFORM_DOCS_PATH ?= docs/resources

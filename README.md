@@ -193,15 +193,16 @@ Image builds compile the exact `TERRAFORM_PROVIDER_REF` commit configured in `Ma
 
 ## Publishing
 
-To publish to the Upbound Marketplace or an OCI registry:
+Release packages (`.xpkg`) and multi-arch provider images must be built, signed, and published from protected release CI rather than unsigned manual pushes:
 
-1. `make build` (multi-arch provider images).
-2. `make xpkg.build` to build the Crossplane package (`.xpkg`).
-3. Push with `up xpkg push` or `crossplane xpkg push`, to either:
-   - `xpkg.upbound.io/getbusbar/provider-busbar:vX.Y.Z`
-   - `ghcr.io/getbusbar/provider-busbar:vX.Y.Z`
+1. Build multi-arch provider images (`make build`) and the Crossplane package (`make xpkg.build`) from a protected release tag (`vX.Y.Z`) with digest-pinned base images and the pinned `TERRAFORM_PROVIDER_REF`.
+2. Push the image and `.xpkg` to `ghcr.io/getbusbar/provider-busbar:vX.Y.Z` (and `xpkg.upbound.io/getbusbar/provider-busbar:vX.Y.Z` when publishing to Upbound Marketplace), recording the immutable OCI digest.
+3. Sign the published digest with `cosign sign` (keyless OIDC or release KMS key) and attach SLSA build provenance (`cosign attest --type slsaprovenance`), so consumers can verify the package before installing:
+   ```sh
+   cosign verify ghcr.io/getbusbar/provider-busbar@sha256:<digest>
+   ```
 
-Pushing requires a registry login: `XPKG_ACCESS_ID` / `XPKG_TOKEN` for Upbound, or a token with `packages:write` for ghcr.io. The provider image must also embed the `terraform-provider-busbar` binary in its filesystem mirror (see `cluster/images/provider-busbar/`).
+The provider image must embed the `terraform-provider-busbar` binary in its filesystem mirror (see `cluster/images/provider-busbar/`).
 
 ## License
 
